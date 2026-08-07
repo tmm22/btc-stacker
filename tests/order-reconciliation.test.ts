@@ -9,8 +9,9 @@ const mockOrder = {
   price: "101000",
   amount: "0.001",
   filled: "0.0002",
-  status: "cancelled",
-  createdAt: "2026-01-01T00:00:00Z",
+  status: "processed",
+  cancelled: true,
+  timestamp: 1767225600000,
 };
 
 function mockFetch(order: unknown, trades: unknown) {
@@ -37,7 +38,7 @@ describe("reconcileOrder", () => {
           amount: "0.0002",
           fee: "0.01",
           side: "buy",
-          timestamp: "2026-01-01T00:00:00Z",
+          timestamp: 1767225600000,
         },
       ]
     );
@@ -86,7 +87,7 @@ describe("reconcileOrder", () => {
             } as unknown as Response)
           : ({
               ok: true,
-              json: () => Promise.resolve([{ ...mockOrder, status: "closed" }]),
+              json: () => Promise.resolve([{ ...mockOrder, cancelled: false }]),
             } as Response)
       )
     ) as unknown as typeof fetch;
@@ -94,7 +95,7 @@ describe("reconcileOrder", () => {
     try {
       const result = await reconcileOrder(client, 12345);
 
-      expect(result.status).toBe("filled");
+      expect(result.status).toBe("partial");
       expect(result.btcReceived).toBeCloseTo(0.0002, 10);
       expect(result.price).toBeCloseTo(101000, 6);
       expect(result.amountAUD).toBeCloseTo(20.2, 10);

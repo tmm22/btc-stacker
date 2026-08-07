@@ -14,9 +14,14 @@ const BalanceSchema = z.object({
 
 const BalancesResponseSchema = z.array(BalanceSchema);
 
+const OrderbookLevelSchema = z.object({
+  price: z.string(),
+  amount: z.string(),
+});
+
 const OrderbookSchema = z.object({
-  bids: z.array(z.tuple([z.string(), z.string()])),
-  asks: z.array(z.tuple([z.string(), z.string()])),
+  buy: z.array(OrderbookLevelSchema),
+  sell: z.array(OrderbookLevelSchema),
 });
 
 const OrderSchema = z.object({
@@ -26,8 +31,9 @@ const OrderSchema = z.object({
   price: z.string(),
   amount: z.string(),
   filled: z.string(),
-  status: z.enum(["open", "closed", "cancelled"]),
-  createdAt: z.string(),
+  cancelled: z.boolean().optional(),
+  status: z.string(),
+  timestamp: z.number().optional(),
 });
 
 const OrdersResponseSchema = z.array(OrderSchema);
@@ -41,7 +47,7 @@ const TradeSchema = z.object({
   amount: z.string(),
   fee: z.string(),
   side: z.enum(["buy", "sell"]),
-  timestamp: z.string(),
+  timestamp: z.number(),
 });
 
 const TradesResponseSchema = z.array(TradeSchema);
@@ -265,14 +271,14 @@ class BitarooClient {
   }
 
   async getOrderbook(): Promise<BitarooOrderbook> {
-    return this.request("/orderbook", {}, OrderbookSchema);
+    return this.request("/market/order-book", {}, OrderbookSchema);
   }
 
   async getCurrentPrice(): Promise<{ bid: string; ask: string; mid: string }> {
     const orderbook = await this.getOrderbook();
 
-    const bestBid = orderbook.bids.length > 0 ? orderbook.bids[0][0] : "0";
-    const bestAsk = orderbook.asks.length > 0 ? orderbook.asks[0][0] : "0";
+    const bestBid = orderbook.buy.length > 0 ? orderbook.buy[0].price : "0";
+    const bestAsk = orderbook.sell.length > 0 ? orderbook.sell[0].price : "0";
 
     const bidNum = parseFloat(bestBid);
     const askNum = parseFloat(bestAsk);
@@ -388,7 +394,7 @@ class BitarooClient {
   }
 
   async getOrderFill(orderId: number): Promise<OrderFill | null> {
-    const trades = await this.getTrades();
+    const trades = await this.getTrades(orderId);
 
     let btcFilled = 0;
     let audSpent = 0;
@@ -424,8 +430,9 @@ class BitarooClient {
     );
   }
 
-  async getTrades(): Promise<BitarooTrade[]> {
-    return this.request("/trades", {}, TradesResponseSchema);
+  async getTrades(orderId?: number): Promise<BitarooTrade[]> {
+    const endpoint = orderId !== undefined ? `/trades?orderId=${orderId}` : "/trades";
+    return this.request(endpoint, {}, TradesResponseSchema);
   }
 
   async testConnection(): Promise<boolean> {

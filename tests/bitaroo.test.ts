@@ -12,8 +12,8 @@ describe("Bitaroo API Client", () => {
   describe("getCurrentPrice", () => {
     test("calculates mid price from orderbook", async () => {
       const mockOrderbook = {
-        bids: [["100000", "1"]],
-        asks: [["100100", "1"]],
+        buy: [{ price: "100000", amount: "1" }],
+        sell: [{ price: "100100", amount: "1" }],
       };
 
       const client = createBitarooClient("test.key");
@@ -39,8 +39,8 @@ describe("Bitaroo API Client", () => {
 
     test("handles empty orderbook", async () => {
       const mockOrderbook = {
-        bids: [],
-        asks: [],
+        buy: [],
+        sell: [],
       };
 
       const client = createBitarooClient("test.key");
@@ -73,13 +73,13 @@ describe("Bitaroo API Client", () => {
       let capturedBody: string | undefined;
 
       global.fetch = mock((url: string, options?: RequestInit) => {
-        if (url.includes("/orderbook")) {
+        if (url.includes("/market/order-book")) {
           return Promise.resolve({
             ok: true,
             json: () =>
               Promise.resolve({
-                bids: [["100000", "1"]],
-                asks: [["100000", "1"]],
+                buy: [{ price: "100000", amount: "1" }],
+                sell: [{ price: "100000", amount: "1" }],
               }),
           } as Response);
         }
@@ -121,13 +121,13 @@ describe("Bitaroo API Client", () => {
       let postCalled = false;
 
       global.fetch = mock((url: string, options?: RequestInit) => {
-        if (url.includes("/orderbook")) {
+        if (url.includes("/market/order-book")) {
           return Promise.resolve({
             ok: true,
             json: () =>
               Promise.resolve({
-                bids: [],
-                asks: [],
+                buy: [],
+                sell: [],
               }),
           } as Response);
         }
@@ -160,13 +160,13 @@ describe("Bitaroo API Client", () => {
       let postCalled = false;
 
       global.fetch = mock((url: string, options?: RequestInit) => {
-        if (url.includes("/orderbook")) {
+        if (url.includes("/market/order-book")) {
           return Promise.resolve({
             ok: true,
             json: () =>
               Promise.resolve({
-                bids: [["100000", "1"]],
-                asks: [["100000", "1"]],
+                buy: [{ price: "100000", amount: "1" }],
+                sell: [{ price: "100000", amount: "1" }],
               }),
           } as Response);
         }
@@ -205,7 +205,8 @@ describe("Bitaroo API Client", () => {
       amount: "0.001",
       filled: "0.001",
       status: "closed",
-      createdAt: "2026-01-01T00:00:00Z",
+      cancelled: false,
+      timestamp: 1767225600000,
     };
 
     test("handles array response", async () => {
@@ -307,7 +308,7 @@ describe("Bitaroo API Client", () => {
         amount: "0.0001",
         fee: "0.01",
         side: "buy",
-        timestamp: "2026-01-01T00:00:00Z",
+        timestamp: 1767225600000,
       },
       {
         tradeId: 2,
@@ -316,7 +317,7 @@ describe("Bitaroo API Client", () => {
         amount: "0.0001",
         fee: "0.01",
         side: "buy",
-        timestamp: "2026-01-01T00:00:01Z",
+        timestamp: 1767225601000,
       },
       {
         tradeId: 3,
@@ -325,7 +326,7 @@ describe("Bitaroo API Client", () => {
         amount: "0.5",
         fee: "0.01",
         side: "buy",
-        timestamp: "2026-01-01T00:00:02Z",
+        timestamp: 1767225602000,
       },
     ];
 

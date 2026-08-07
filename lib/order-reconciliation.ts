@@ -36,14 +36,21 @@ export async function reconcileOrder(
     );
   }
 
-  const status: ReconciledStatus =
-    order.status === "open"
-      ? "pending"
-      : btcReceived > 0
-        ? order.status === "closed"
-          ? "filled"
-          : "partial"
-        : "cancelled";
+  const orderAmount = parseFloat(order.amount);
+  let status: ReconciledStatus;
+
+  if (order.cancelled) {
+    status = btcReceived > 0 ? "partial" : "cancelled";
+  } else if (order.status === "open") {
+    status = "pending";
+  } else if (btcReceived > 0) {
+    status =
+      Number.isFinite(orderAmount) && orderAmount > 0 && btcReceived < orderAmount * 0.999
+        ? "partial"
+        : "filled";
+  } else {
+    status = "cancelled";
+  }
 
   return { amountAUD, price, btcReceived, status };
 }
