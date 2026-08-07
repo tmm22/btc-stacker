@@ -69,21 +69,28 @@ describe("Strategy Orchestrator", () => {
       expect(result.shouldBuy).toBe(true);
     });
 
-    test("executes drawdown strategy with default config", () => {
-      const result = executeStrategy("drawdown", {}, mockMarketData);
+    test("drawdown applies 1x for tiers that are not set", () => {
+      const result = executeStrategy(
+        "drawdown",
+        { baseAmountAUD: 100, drawdownTiers: { down70: 4 } },
+        mockMarketData
+      );
 
-      expect(result.amountAUD).toBe(300);
+      expect(result.amountAUD).toBe(100);
       expect(result.reason).toContain("all-time high");
     });
 
-    test("executes drawdown strategy with null ATH", () => {
-      const result = executeStrategy("drawdown", {}, {
+    test("skips drawdown rather than buying blind when the ATH is unavailable", () => {
+      const result = executeStrategy("drawdown", { baseAmountAUD: 100 }, {
         ...mockMarketData,
         athAUD: null,
         drawdownPercent: null,
       });
 
-      expect(result.amountAUD).toBe(100);
+      expect(result.amountAUD).toBe(0);
+      expect(result.shouldBuy).toBe(false);
+      expect(result.degraded).toBe(true);
+      expect(result.reason).toContain("All-time high is unavailable");
       expect(result.marketData.drawdownPercent).toBeNull();
     });
 
@@ -99,21 +106,55 @@ describe("Strategy Orchestrator", () => {
       expect(result.shouldBuy).toBe(true);
     });
 
-    test("executes volatility strategy with default config", () => {
-      const result = executeStrategy("volatility", {}, mockMarketData);
+    test("volatility applies 1x for tiers that are not set", () => {
+      const result = executeStrategy(
+        "volatility",
+        { baseAmountAUD: 100 },
+        mockMarketData
+      );
 
-      expect(result.amountAUD).toBe(150);
+      expect(result.amountAUD).toBe(100);
       expect(result.reason).toContain("volatility");
     });
 
-    test("executes volatility strategy with null volatility", () => {
-      const result = executeStrategy("volatility", {}, {
+    test("skips volatility rather than buying blind when volatility is unavailable", () => {
+      const result = executeStrategy("volatility", { baseAmountAUD: 100 }, {
         ...mockMarketData,
         vol30: null,
       });
 
-      expect(result.amountAUD).toBe(100);
+      expect(result.amountAUD).toBe(0);
+      expect(result.shouldBuy).toBe(false);
+      expect(result.degraded).toBe(true);
       expect(result.marketData.vol30).toBeNull();
+    });
+
+    test("skips the indicator strategies and keeps DCA when market history is degraded", () => {
+      const degraded: MarketData = {
+        ...mockMarketData,
+        ma200: null,
+        rsi14: null,
+        vol30: null,
+        high365: null,
+        athAUD: null,
+        drawdownPercent: null,
+        degradedReason: "Price history unavailable: Rate limit exceeded",
+      };
+
+      for (const type of ["moving_average", "rsi", "volatility", "drawdown"] as const) {
+        const result = executeStrategy(type, { baseAmountAUD: 100 }, degraded);
+
+        expect(result.shouldBuy).toBe(false);
+        expect(result.amountAUD).toBe(0);
+        expect(result.degraded).toBe(true);
+        expect(result.reason).toContain("Rate limit exceeded");
+      }
+
+      const dca = executeStrategy("dca", { amountAUD: 100, frequency: "weekly" }, degraded);
+
+      expect(dca.shouldBuy).toBe(true);
+      expect(dca.amountAUD).toBe(100);
+      expect(dca.degraded).toBeUndefined();
     });
 
     test("includes market data in result", () => {

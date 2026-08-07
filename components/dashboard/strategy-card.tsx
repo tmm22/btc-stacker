@@ -1,12 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { formatAUD } from "@/lib/utils";
+import { formatAUD, formatDate } from "@/lib/utils";
 import {
   Zap,
   Settings2,
@@ -32,20 +32,28 @@ interface StrategyConfig {
   baseAmountAUD?: number;
   multiplierBelow200MA?: number;
   rsiThresholds?: {
-    below30: number;
-    below40: number;
-    below50: number;
+    below30?: number;
+    below40?: number;
+    below50?: number;
   };
   drawdownTiers?: {
-    down15: number;
-    down30: number;
-    down50: number;
-    down70: number;
+    down15?: number;
+    down30?: number;
+    down50?: number;
+    down70?: number;
   };
   volTiers?: {
-    above60: number;
-    above80: number;
+    above60?: number;
+    above80?: number;
   };
+}
+
+interface StrategySchedule {
+  cronExpression?: string | null;
+  nextRun?: number | null;
+  lastRun?: number | null;
+  lastError?: string | null;
+  lastErrorAt?: number | null;
 }
 
 interface StrategyCardProps {
@@ -54,6 +62,7 @@ interface StrategyCardProps {
   onConfigChange: (config: StrategyConfig) => void;
   onExecute: () => void;
   isExecuting?: boolean;
+  schedule?: StrategySchedule | null;
   marketData?: {
     price: number;
     ma200: number | null;
@@ -102,27 +111,99 @@ const strategyInfo = {
   },
 };
 
+type TierGroup = "rsiThresholds" | "drawdownTiers" | "volTiers";
+type NumericField =
+  | "amountAUD"
+  | "targetGrowthAUD"
+  | "baseAmountAUD"
+  | "multiplierBelow200MA";
+
+const amountFieldByType: Record<StrategyType, NumericField> = {
+  dca: "amountAUD",
+  value_averaging: "targetGrowthAUD",
+  moving_average: "baseAmountAUD",
+  rsi: "baseAmountAUD",
+  drawdown: "baseAmountAUD",
+  volatility: "baseAmountAUD",
+};
+
+function parseNumericInput(raw: string): number | undefined {
+  if (raw.trim() === "") {
+    return undefined;
+  }
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function toInputValue(value: number | undefined): string {
+  return typeof value === "number" && Number.isFinite(value) ? String(value) : "";
+}
+
+// An unset multiplier is executed as 1x, so the card must not imply it is amplifying.
+function multiplierLabel(value: number | undefined): string {
+  return typeof value === "number" && Number.isFinite(value) ? `${value}x` : "1x (not set)";
+}
+
 export function StrategyCard({
   type,
   config,
   onConfigChange,
   onExecute,
   isExecuting,
+  schedule,
   marketData,
 }: StrategyCardProps) {
   const info = strategyInfo[type];
   const Icon = info.icon;
 
   const [localConfig, setLocalConfig] = useState(config);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const emittedConfig = useRef<StrategyConfig | null>(null);
 
-  const handleChange = (key: string, value: number | string | boolean | object) => {
-    const newConfig = { ...localConfig, [key]: value };
-    setLocalConfig(newConfig);
-    onConfigChange(newConfig);
+  useEffect(() => {
+    if (config === emittedConfig.current) {
+      return;
+    }
+    setLocalConfig(config);
+    setDrafts({});
+  }, [config]);
+
+  const emit = (next: StrategyConfig) => {
+    emittedConfig.current = next;
+    setLocalConfig(next);
+    onConfigChange(next);
   };
 
+  const handleChange = (key: string, value: number | string | boolean | object) => {
+    emit({ ...localConfig, [key]: value });
+  };
+
+  const handleNumberChange = (key: NumericField, raw: string) => {
+    setDrafts((prev) => ({ ...prev, [key]: raw }));
+    emit({ ...localConfig, [key]: parseNumericInput(raw) });
+  };
+
+  const handleTierChange = (group: TierGroup, key: string, raw: string) => {
+    setDrafts((prev) => ({ ...prev, [`${group}.${key}`]: raw }));
+    const current = (localConfig[group] ?? {}) as Record<string, number | undefined>;
+    const nextGroup = { ...current, [key]: parseNumericInput(raw) };
+    emit({ ...localConfig, [group]: nextGroup } as StrategyConfig);
+  };
+
+  const numberValue = (key: NumericField): string =>
+    drafts[key] ?? toInputValue(localConfig[key]);
+
+  const tierValue = (group: TierGroup, key: string): string => {
+    const current = (localConfig[group] ?? {}) as Record<string, number | undefined>;
+    return drafts[`${group}.${key}`] ?? toInputValue(current[key]);
+  };
+
+  const effectiveAmount = localConfig[amountFieldByType[type]];
+  const hasSpendableAmount =
+    typeof effectiveAmount === "number" && Number.isFinite(effectiveAmount) && effectiveAmount > 0;
+
   return (
-    <Card className={!config.enabled ? "opacity-60" : ""}>
+    <Card className={!localConfig.enabled ? "opacity-60" : ""}>
       <CardHeader className="flex flex-row items-start justify-between space-y-0">
         <div className="flex items-center gap-3">
           <div className={`rounded-lg bg-gray-800 p-2 ${info.color}`}>
@@ -134,7 +215,7 @@ export function StrategyCard({
           </div>
         </div>
         <Switch
-          checked={config.enabled}
+          checked={localConfig.enabled}
           onCheckedChange={(checked) => handleChange("enabled", checked)}
         />
       </CardHeader>
@@ -145,10 +226,8 @@ export function StrategyCard({
               <Label>Amount (AUD)</Label>
               <Input
                 type="number"
-                value={localConfig.amountAUD || 100}
-                onChange={(e) =>
-                  handleChange("amountAUD", parseFloat(e.target.value) || 0)
-                }
+                value={numberValue("amountAUD")}
+                onChange={(e) => handleNumberChange("amountAUD", e.target.value)}
                 min={10}
                 step={10}
               />
@@ -156,10 +235,11 @@ export function StrategyCard({
             <div className="space-y-2">
               <Label>Frequency</Label>
               <select
-                value={localConfig.frequency || "weekly"}
+                value={localConfig.frequency ?? ""}
                 onChange={(e) => handleChange("frequency", e.target.value)}
                 className="w-full h-10 rounded-md border border-gray-700 bg-gray-800 px-3 text-sm text-gray-100"
               >
+                {!localConfig.frequency && <option value="">Not set</option>}
                 <option value="daily">Daily</option>
                 <option value="weekly">Weekly</option>
                 <option value="monthly">Monthly</option>
@@ -174,10 +254,8 @@ export function StrategyCard({
               <Label>Target Growth per Period (AUD)</Label>
               <Input
                 type="number"
-                value={localConfig.targetGrowthAUD || 100}
-                onChange={(e) =>
-                  handleChange("targetGrowthAUD", parseFloat(e.target.value) || 0)
-                }
+                value={numberValue("targetGrowthAUD")}
+                onChange={(e) => handleNumberChange("targetGrowthAUD", e.target.value)}
                 min={10}
                 step={10}
               />
@@ -185,10 +263,11 @@ export function StrategyCard({
             <div className="space-y-2">
               <Label>Frequency</Label>
               <select
-                value={localConfig.frequency || "weekly"}
+                value={localConfig.frequency ?? ""}
                 onChange={(e) => handleChange("frequency", e.target.value)}
                 className="w-full h-10 rounded-md border border-gray-700 bg-gray-800 px-3 text-sm text-gray-100"
               >
+                {!localConfig.frequency && <option value="">Not set</option>}
                 <option value="daily">Daily</option>
                 <option value="weekly">Weekly</option>
                 <option value="monthly">Monthly</option>
@@ -203,10 +282,8 @@ export function StrategyCard({
               <Label>Base Amount (AUD)</Label>
               <Input
                 type="number"
-                value={localConfig.baseAmountAUD || 100}
-                onChange={(e) =>
-                  handleChange("baseAmountAUD", parseFloat(e.target.value) || 0)
-                }
+                value={numberValue("baseAmountAUD")}
+                onChange={(e) => handleNumberChange("baseAmountAUD", e.target.value)}
                 min={10}
                 step={10}
               />
@@ -215,9 +292,9 @@ export function StrategyCard({
               <Label>Multiplier When Below 200MA</Label>
               <Input
                 type="number"
-                value={localConfig.multiplierBelow200MA || 2}
+                value={numberValue("multiplierBelow200MA")}
                 onChange={(e) =>
-                  handleChange("multiplierBelow200MA", parseFloat(e.target.value) || 1)
+                  handleNumberChange("multiplierBelow200MA", e.target.value)
                 }
                 min={1}
                 max={5}
@@ -239,7 +316,7 @@ export function StrategyCard({
                   }
                 >
                   {marketData.price < marketData.ma200
-                    ? `${((1 - marketData.price / marketData.ma200) * 100).toFixed(1)}% below MA - Multiplier active!`
+                    ? `${((1 - marketData.price / marketData.ma200) * 100).toFixed(1)}% below MA - ${multiplierLabel(localConfig.multiplierBelow200MA)} multiplier active!`
                     : "Above MA - Using base amount"}
                 </p>
               </div>
@@ -253,10 +330,8 @@ export function StrategyCard({
               <Label>Base Amount (AUD)</Label>
               <Input
                 type="number"
-                value={localConfig.baseAmountAUD || 100}
-                onChange={(e) =>
-                  handleChange("baseAmountAUD", parseFloat(e.target.value) || 0)
-                }
+                value={numberValue("baseAmountAUD")}
+                onChange={(e) => handleNumberChange("baseAmountAUD", e.target.value)}
                 min={10}
                 step={10}
               />
@@ -266,12 +341,9 @@ export function StrategyCard({
                 <Label className="text-xs">RSI {"<"} 30</Label>
                 <Input
                   type="number"
-                  value={localConfig.rsiThresholds?.below30 || 2}
+                  value={tierValue("rsiThresholds", "below30")}
                   onChange={(e) =>
-                    handleChange("rsiThresholds", {
-                      ...localConfig.rsiThresholds,
-                      below30: parseFloat(e.target.value) || 1,
-                    })
+                    handleTierChange("rsiThresholds", "below30", e.target.value)
                   }
                   min={1}
                   max={5}
@@ -282,12 +354,9 @@ export function StrategyCard({
                 <Label className="text-xs">RSI {"<"} 40</Label>
                 <Input
                   type="number"
-                  value={localConfig.rsiThresholds?.below40 || 1.5}
+                  value={tierValue("rsiThresholds", "below40")}
                   onChange={(e) =>
-                    handleChange("rsiThresholds", {
-                      ...localConfig.rsiThresholds,
-                      below40: parseFloat(e.target.value) || 1,
-                    })
+                    handleTierChange("rsiThresholds", "below40", e.target.value)
                   }
                   min={1}
                   max={5}
@@ -298,12 +367,9 @@ export function StrategyCard({
                 <Label className="text-xs">RSI {"<"} 50</Label>
                 <Input
                   type="number"
-                  value={localConfig.rsiThresholds?.below50 || 1.2}
+                  value={tierValue("rsiThresholds", "below50")}
                   onChange={(e) =>
-                    handleChange("rsiThresholds", {
-                      ...localConfig.rsiThresholds,
-                      below50: parseFloat(e.target.value) || 1,
-                    })
+                    handleTierChange("rsiThresholds", "below50", e.target.value)
                   }
                   min={1}
                   max={5}
@@ -342,10 +408,8 @@ export function StrategyCard({
               <Label>Base Amount (AUD)</Label>
               <Input
                 type="number"
-                value={localConfig.baseAmountAUD || 100}
-                onChange={(e) =>
-                  handleChange("baseAmountAUD", parseFloat(e.target.value) || 0)
-                }
+                value={numberValue("baseAmountAUD")}
+                onChange={(e) => handleNumberChange("baseAmountAUD", e.target.value)}
                 min={10}
                 step={10}
               />
@@ -355,12 +419,9 @@ export function StrategyCard({
                 <Label className="text-xs">{"≥"}15%</Label>
                 <Input
                   type="number"
-                  value={localConfig.drawdownTiers?.down15 || 1.5}
+                  value={tierValue("drawdownTiers", "down15")}
                   onChange={(e) =>
-                    handleChange("drawdownTiers", {
-                      ...localConfig.drawdownTiers,
-                      down15: parseFloat(e.target.value) || 1,
-                    })
+                    handleTierChange("drawdownTiers", "down15", e.target.value)
                   }
                   min={1}
                   max={6}
@@ -371,12 +432,9 @@ export function StrategyCard({
                 <Label className="text-xs">{"≥"}30%</Label>
                 <Input
                   type="number"
-                  value={localConfig.drawdownTiers?.down30 || 2}
+                  value={tierValue("drawdownTiers", "down30")}
                   onChange={(e) =>
-                    handleChange("drawdownTiers", {
-                      ...localConfig.drawdownTiers,
-                      down30: parseFloat(e.target.value) || 1,
-                    })
+                    handleTierChange("drawdownTiers", "down30", e.target.value)
                   }
                   min={1}
                   max={6}
@@ -387,12 +445,9 @@ export function StrategyCard({
                 <Label className="text-xs">{"≥"}50%</Label>
                 <Input
                   type="number"
-                  value={localConfig.drawdownTiers?.down50 || 3}
+                  value={tierValue("drawdownTiers", "down50")}
                   onChange={(e) =>
-                    handleChange("drawdownTiers", {
-                      ...localConfig.drawdownTiers,
-                      down50: parseFloat(e.target.value) || 1,
-                    })
+                    handleTierChange("drawdownTiers", "down50", e.target.value)
                   }
                   min={1}
                   max={6}
@@ -403,12 +458,9 @@ export function StrategyCard({
                 <Label className="text-xs">{"≥"}70%</Label>
                 <Input
                   type="number"
-                  value={localConfig.drawdownTiers?.down70 || 4}
+                  value={tierValue("drawdownTiers", "down70")}
                   onChange={(e) =>
-                    handleChange("drawdownTiers", {
-                      ...localConfig.drawdownTiers,
-                      down70: parseFloat(e.target.value) || 1,
-                    })
+                    handleTierChange("drawdownTiers", "down70", e.target.value)
                   }
                   min={1}
                   max={6}
@@ -431,13 +483,13 @@ export function StrategyCard({
                   }
                 >
                   {marketData.drawdownPercent >= 70
-                    ? `Deep capitulation - ${localConfig.drawdownTiers?.down70 || 4}x multiplier active!`
+                    ? `Deep capitulation - ${multiplierLabel(localConfig.drawdownTiers?.down70)} multiplier active!`
                     : marketData.drawdownPercent >= 50
-                    ? `Major drawdown - ${localConfig.drawdownTiers?.down50 || 3}x multiplier active`
+                    ? `Major drawdown - ${multiplierLabel(localConfig.drawdownTiers?.down50)} multiplier active`
                     : marketData.drawdownPercent >= 30
-                    ? `Correction - ${localConfig.drawdownTiers?.down30 || 2}x multiplier active`
+                    ? `Correction - ${multiplierLabel(localConfig.drawdownTiers?.down30)} multiplier active`
                     : marketData.drawdownPercent >= 15
-                    ? `Mild dip - ${localConfig.drawdownTiers?.down15 || 1.5}x multiplier active`
+                    ? `Mild dip - ${multiplierLabel(localConfig.drawdownTiers?.down15)} multiplier active`
                     : "Near all-time high - Using base amount"}
                 </p>
               </div>
@@ -455,10 +507,8 @@ export function StrategyCard({
               <Label>Base Amount (AUD)</Label>
               <Input
                 type="number"
-                value={localConfig.baseAmountAUD || 100}
-                onChange={(e) =>
-                  handleChange("baseAmountAUD", parseFloat(e.target.value) || 0)
-                }
+                value={numberValue("baseAmountAUD")}
+                onChange={(e) => handleNumberChange("baseAmountAUD", e.target.value)}
                 min={10}
                 step={10}
               />
@@ -468,12 +518,9 @@ export function StrategyCard({
                 <Label className="text-xs">Vol {"≥"} 60%</Label>
                 <Input
                   type="number"
-                  value={localConfig.volTiers?.above60 || 1.5}
+                  value={tierValue("volTiers", "above60")}
                   onChange={(e) =>
-                    handleChange("volTiers", {
-                      ...localConfig.volTiers,
-                      above60: parseFloat(e.target.value) || 1,
-                    })
+                    handleTierChange("volTiers", "above60", e.target.value)
                   }
                   min={1}
                   max={6}
@@ -484,12 +531,9 @@ export function StrategyCard({
                 <Label className="text-xs">Vol {"≥"} 80%</Label>
                 <Input
                   type="number"
-                  value={localConfig.volTiers?.above80 || 2}
+                  value={tierValue("volTiers", "above80")}
                   onChange={(e) =>
-                    handleChange("volTiers", {
-                      ...localConfig.volTiers,
-                      above80: parseFloat(e.target.value) || 1,
-                    })
+                    handleTierChange("volTiers", "above80", e.target.value)
                   }
                   min={1}
                   max={6}
@@ -512,9 +556,9 @@ export function StrategyCard({
                   }
                 >
                   {marketData.vol30 >= 0.8
-                    ? `High turbulence - ${localConfig.volTiers?.above80 || 2}x multiplier active!`
+                    ? `High turbulence - ${multiplierLabel(localConfig.volTiers?.above80)} multiplier active!`
                     : marketData.vol30 >= 0.6
-                    ? `Elevated turbulence - ${localConfig.volTiers?.above60 || 1.5}x multiplier active`
+                    ? `Elevated turbulence - ${multiplierLabel(localConfig.volTiers?.above60)} multiplier active`
                     : "Calm market - Using base amount"}
                 </p>
               </div>
@@ -522,9 +566,40 @@ export function StrategyCard({
           </>
         )}
 
+        {localConfig.enabled && !hasSpendableAmount && (
+          <p className="text-sm text-amber-500">
+            This strategy is enabled but its amount is{" "}
+            {typeof effectiveAmount === "number" && Number.isFinite(effectiveAmount)
+              ? formatAUD(effectiveAmount)
+              : "not set"}{" "}
+            - it will never buy.
+          </p>
+        )}
+
+        {schedule && (
+          <div className="space-y-1 rounded-lg border border-gray-800 bg-gray-800/50 p-3 text-xs">
+            <p className="text-gray-400">
+              Scheduled: {schedule.cronExpression ?? "not scheduled"}
+            </p>
+            <p className="text-gray-400">
+              Next run: {schedule.nextRun ? formatDate(schedule.nextRun) : "—"}
+            </p>
+            <p className="text-gray-400">
+              Last run: {schedule.lastRun ? formatDate(schedule.lastRun) : "never"}
+            </p>
+            {schedule.lastError && (
+              <p className="text-red-400">
+                Last error
+                {schedule.lastErrorAt ? ` (${formatDate(schedule.lastErrorAt)})` : ""}:{" "}
+                {schedule.lastError}
+              </p>
+            )}
+          </div>
+        )}
+
         <Button
           onClick={onExecute}
-          disabled={!config.enabled || isExecuting}
+          disabled={!localConfig.enabled || isExecuting}
           className="w-full"
         >
           {isExecuting ? "Executing..." : "Execute Now"}

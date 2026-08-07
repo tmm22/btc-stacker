@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createBitarooClient, BitarooApiError } from "@/lib/bitaroo";
+import {
+  createBitarooClient,
+  BitarooApiError,
+  TAKER_FEE_RATE,
+  BALANCE_SAFETY_MARGIN,
+} from "@/lib/bitaroo";
 import { decryptApiKeyHeader } from "@/lib/crypto";
 import { getConvexHttpActionsUrl } from "@/lib/convex-http";
 import { reconcileOrder } from "@/lib/order-reconciliation";
@@ -34,31 +39,33 @@ const executeStrategySchema = z.object({
     "drawdown",
     "volatility",
   ]),
+  // Amounts match /api/strategies/sync: a stored 0 is a valid configuration that the
+  // executor explains ("nothing to buy") rather than a request the schema rejects.
   config: z.object({
-    amountAUD: z.number().positive().optional(),
+    amountAUD: z.number().nonnegative().optional(),
     frequency: z.enum(["daily", "weekly", "monthly"]).optional(),
-    targetGrowthAUD: z.number().positive().optional(),
-    baseAmountAUD: z.number().positive().optional(),
+    targetGrowthAUD: z.number().nonnegative().optional(),
+    baseAmountAUD: z.number().nonnegative().optional(),
     multiplierBelow200MA: z.number().positive().optional(),
     rsiThresholds: z
       .object({
-        below30: z.number().positive(),
-        below40: z.number().positive(),
-        below50: z.number().positive(),
+        below30: z.number().positive().optional(),
+        below40: z.number().positive().optional(),
+        below50: z.number().positive().optional(),
       })
       .optional(),
     drawdownTiers: z
       .object({
-        down15: z.number().positive(),
-        down30: z.number().positive(),
-        down50: z.number().positive(),
-        down70: z.number().positive(),
+        down15: z.number().positive().optional(),
+        down30: z.number().positive().optional(),
+        down50: z.number().positive().optional(),
+        down70: z.number().positive().optional(),
       })
       .optional(),
     volTiers: z
       .object({
-        above60: z.number().positive(),
-        above80: z.number().positive(),
+        above60: z.number().positive().optional(),
+        above80: z.number().positive().optional(),
       })
       .optional(),
   }),
@@ -142,7 +149,7 @@ export async function POST(request: NextRequest) {
         success: true,
         executed: false,
         result,
-        message: "Strategy determined no purchase needed",
+        message: result.reason,
       });
       if (rotatedCiphertext) {
         response.headers.set("X-Encrypted-Api-Key-Rotated", rotatedCiphertext);
@@ -179,13 +186,17 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (availableAUD < result.amountAUD) {
+    const requiredAUD =
+      result.amountAUD * (1 + TAKER_FEE_RATE + BALANCE_SAFETY_MARGIN);
+
+    if (availableAUD < requiredAUD) {
+      const shortfall = requiredAUD - availableAUD;
       return NextResponse.json(
         {
           success: false,
           executed: false,
           result,
-          error: `Insufficient balance. Available: $${availableAUD.toFixed(2)}, Required: $${result.amountAUD.toFixed(2)}`,
+          error: `Insufficient balance. Available: $${availableAUD.toFixed(2)}, Required: $${requiredAUD.toFixed(2)} (order plus exchange fee), Shortfall: $${shortfall.toFixed(2)}`,
         },
         { status: 400 }
       );

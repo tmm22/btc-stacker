@@ -10,10 +10,11 @@ See https://docs.convex.dev/functions for more.
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/strategies/sync` | POST | Upsert strategies by type and their scheduled jobs |
+| `/strategies/config` | GET | Read back the first user's strategies as `{ strategies: [{ type, enabled, config, cronExpression, nextRun, lastRun, lastError, lastErrorAt }] }`, one entry per strategy row, with the scheduled-job fields `null` when a strategy has no job. `404 { error: "No user configured" }` when no user exists. |
 | `/purchases/list` | GET | List purchases, newest first (`?limit=`, default 50) |
 | `/purchases/record` | POST | Insert a purchase |
 | `/cron/claim-due` | POST | **Claims** due jobs: advances each `nextRun` and stamps an `attemptKey` in one transaction, then returns them hydrated with user and strategy. Optional body `{ limit }` (default 25; the executor passes 1). |
-| `/cron/record-execution` | POST | Records the outcome of a claimed attempt. Body `{ attemptKey, strategyId?, purchase? }` - `attemptKey` is **required**; it no longer takes `jobId` or `nextRun`, because the claim already advanced them. Repeating the same `attemptKey` is a no-op. |
+| `/cron/record-execution` | POST | Records the outcome of a claimed attempt. Body `{ attemptKey, strategyId?, purchase?, jobId?, failure?, rearmAt? }` - `attemptKey` is **required**. Repeating the same `attemptKey` never inserts a second purchase row: it patches the existing one, so the executor can record an order before reconciling it and refine it afterwards. |
 | `/ath` | GET | Read the stored all-time high (`{ athAUD: number \| null }`) |
 | `/ath` | POST | Raise the stored all-time high; rejects candidates more than 50% above the stored value unless `force: true` |
 | `/ath` | DELETE | Reset the stored all-time high: no query string clears it, `?athAUD=183000` sets an exact value |
@@ -23,6 +24,18 @@ Set the Next.js `CONVEX_URL` env var to the `.convex.site` URL. `lib/convex-http
 Scheduling lives in `crons.ts` (hourly at minute 17 UTC) and calls `cronTrigger.ts`, which invokes `/api/cron` on the app named by the `APP_URL` Convex env var. `CRON_SECRET` and `APP_URL` must both be set on the deployment (`bunx convex env set --prod ...`); if either is missing the trigger logs an error and executes nothing. There is deliberately no Vercel cron - two schedulers would place duplicate orders.
 
 Note that `claimDue` advances `nextRun` **before** any order is placed. That is what makes execution at-most-once, and it is why a claimed-but-unexecuted job is skipped rather than retried: re-running it could place a duplicate order, since the Bitaroo API has no idempotency key.
+
+### `record-execution` failure fields
+
+Three optional fields make failures visible and let a job be re-armed sooner than its next natural run. They exist because the claim advances `nextRun` immediately, so without them a run that failed before placing any order would silently wait a full interval and leave no trace of why.
+
+- **`jobId`** - identifies the job to patch. Required whenever `failure` or `rearmAt` is sent; the `attemptKey` alone does not name a job.
+- **`failure: { error }`** - patches `lastError` / `lastErrorAt` on that job, surfaced by `/strategies/config`. A successful execution **clears** both (sets them to `undefined`), so a stale error never outlives the run that fixed it.
+- **`rearmAt`** - a timestamp to move `nextRun` back to. Applied only when it is a finite number, is greater than now, and is **strictly less than** the job's current `nextRun`. `recordOutcome` additionally caps consecutive re-arms at 3 within a 6-hour window (`rearmCount` / `lastRearmAt` on the job, cleared by a successful run), so a failure that cannot heal cannot loop on the hourly cron forever.
+
+The executor only sends `rearmAt` for failures that provably happened **before** the order request was sent; an ambiguous failure (timeout, dropped connection) may have left an order on the exchange and is never retried.
+
+That last condition is the rule to preserve: **`nextRun` only ever moves earlier** here. `claimDue` is the sole path that advances it, inside the transaction that claims the attempt. If `record-execution` could also push `nextRun` forward, a late or duplicated report could postpone or skip a scheduled buy; clamping it to strictly-earlier means a bad `rearmAt` is ignored rather than acted on. Re-arming is safe because the job is only re-run once it is due again, and the claim still gates the order.
 
 After adding or changing a function module or table (for example `athState.ts` and the `athState` table), run `bunx convex dev` or `bunx convex codegen` to regenerate `_generated/api.d.ts` and push the schema, and commit `_generated` - it is checked into the repo so a fresh clone and CI type-check without a Convex login. `/ath` and the `drawdown`/`volatility` strategy rows cannot be written until the schema is pushed, which is why deploys should run `bun run build:deploy` (`convex deploy --cmd 'bun run build'`) so the push happens before the Next app ships.
 

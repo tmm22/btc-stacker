@@ -24,21 +24,9 @@ type StrategyConfig = {
   targetGrowthAUD?: number;
   baseAmountAUD?: number;
   multiplierBelow200MA?: number;
-  rsiThresholds?: {
-    below30: number;
-    below40: number;
-    below50: number;
-  };
-  drawdownTiers?: {
-    down15: number;
-    down30: number;
-    down50: number;
-    down70: number;
-  };
-  volTiers?: {
-    above60: number;
-    above80: number;
-  };
+  rsiThresholds?: Partial<Record<"below30" | "below40" | "below50", number>>;
+  drawdownTiers?: Partial<Record<"down15" | "down30" | "down50" | "down70", number>>;
+  volTiers?: Partial<Record<"above60" | "above80", number>>;
 };
 
 type StrategySyncEntry = {
@@ -51,6 +39,33 @@ type StrategySyncEntry = {
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
+}
+
+// Each multiplier is individually optional: a cleared field is stored as absent and
+// executed as 1x, so one blank input never rejects the whole config.
+function sanitizeTierGroup<K extends string>(
+  input: unknown,
+  keys: readonly K[]
+): Partial<Record<K, number>> | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return null;
+  }
+
+  const raw = input as Record<string, unknown>;
+  const group: Partial<Record<K, number>> = {};
+
+  for (const key of keys) {
+    const value = raw[key];
+    if (value === undefined) {
+      continue;
+    }
+    if (!isFiniteNumber(value)) {
+      return null;
+    }
+    group[key] = value;
+  }
+
+  return group;
 }
 
 function sanitizeStrategyConfig(input: unknown): StrategyConfig | null {
@@ -87,44 +102,36 @@ function sanitizeStrategyConfig(input: unknown): StrategyConfig | null {
   }
 
   if (raw.rsiThresholds !== undefined) {
-    const thresholds = raw.rsiThresholds;
-    if (!thresholds || typeof thresholds !== "object" || Array.isArray(thresholds)) {
+    const thresholds = sanitizeTierGroup(raw.rsiThresholds, [
+      "below30",
+      "below40",
+      "below50",
+    ] as const);
+    if (!thresholds) {
       return null;
     }
-    const { below30, below40, below50 } = thresholds as Record<string, unknown>;
-    if (!isFiniteNumber(below30) || !isFiniteNumber(below40) || !isFiniteNumber(below50)) {
-      return null;
-    }
-    config.rsiThresholds = { below30, below40, below50 };
+    config.rsiThresholds = thresholds;
   }
 
   if (raw.drawdownTiers !== undefined) {
-    const tiers = raw.drawdownTiers;
-    if (!tiers || typeof tiers !== "object" || Array.isArray(tiers)) {
+    const tiers = sanitizeTierGroup(raw.drawdownTiers, [
+      "down15",
+      "down30",
+      "down50",
+      "down70",
+    ] as const);
+    if (!tiers) {
       return null;
     }
-    const { down15, down30, down50, down70 } = tiers as Record<string, unknown>;
-    if (
-      !isFiniteNumber(down15) ||
-      !isFiniteNumber(down30) ||
-      !isFiniteNumber(down50) ||
-      !isFiniteNumber(down70)
-    ) {
-      return null;
-    }
-    config.drawdownTiers = { down15, down30, down50, down70 };
+    config.drawdownTiers = tiers;
   }
 
   if (raw.volTiers !== undefined) {
-    const tiers = raw.volTiers;
-    if (!tiers || typeof tiers !== "object" || Array.isArray(tiers)) {
+    const tiers = sanitizeTierGroup(raw.volTiers, ["above60", "above80"] as const);
+    if (!tiers) {
       return null;
     }
-    const { above60, above80 } = tiers as Record<string, unknown>;
-    if (!isFiniteNumber(above60) || !isFiniteNumber(above80)) {
-      return null;
-    }
-    config.volTiers = { above60, above80 };
+    config.volTiers = tiers;
   }
 
   return config;
@@ -179,6 +186,24 @@ function parsePurchaseInput(input: unknown): PurchaseInput | null {
     orderId,
     status: status as PurchaseStatus,
   };
+}
+
+type FailureInput = {
+  error: string;
+};
+
+function parseFailureInput(input: unknown): FailureInput | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return null;
+  }
+
+  const { error } = input as Record<string, unknown>;
+
+  if (typeof error !== "string" || error.length === 0) {
+    return null;
+  }
+
+  return { error };
 }
 
 function parseStrategySyncEntries(input: unknown): StrategySyncEntry[] | null {
@@ -387,6 +412,57 @@ http.route({
 });
 
 http.route({
+  path: "/strategies/config",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const authHeader = request.headers.get("Authorization");
+    const cronSecret = process.env.CRON_SECRET;
+
+    if (!cronSecret) {
+      return new Response(JSON.stringify({ error: "Server configuration error" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (authHeader !== `Bearer ${cronSecret}`) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const user = await ctx.runQuery(internal.users.getFirst, {});
+    if (!user) {
+      return new Response(JSON.stringify({ error: "No user configured" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const entries = await ctx.runQuery(internal.scheduledJobs.listWithStrategies, {
+      userId: user._id,
+    });
+
+    const strategies = entries.map(({ strategy, job }) => ({
+      type: strategy.type,
+      enabled: strategy.enabled,
+      config: strategy.config,
+      cronExpression: job?.cronExpression ?? null,
+      nextRun: job?.nextRun ?? null,
+      lastRun: job?.lastRun ?? null,
+      lastError: job?.lastError ?? null,
+      lastErrorAt: job?.lastErrorAt ?? null,
+    }));
+
+    return new Response(JSON.stringify({ strategies }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }),
+});
+
+http.route({
   path: "/purchases/list",
   method: "GET",
   handler: httpAction(async (ctx, request) => {
@@ -572,7 +648,7 @@ http.route({
     }
 
     const body = await request.json();
-    const { strategyId, purchase, attemptKey } = body ?? {};
+    const { strategyId, purchase, attemptKey, jobId, failure, rearmAt } = body ?? {};
 
     if (typeof attemptKey !== "string" || attemptKey.length === 0) {
       return new Response(JSON.stringify({ error: "Invalid request" }), {
@@ -582,6 +658,41 @@ http.route({
     }
 
     if (strategyId !== undefined && (typeof strategyId !== "string" || strategyId.length === 0)) {
+      return new Response(JSON.stringify({ error: "Invalid request" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (jobId !== undefined && (typeof jobId !== "string" || jobId.length === 0)) {
+      return new Response(JSON.stringify({ error: "Invalid request" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (rearmAt !== undefined && !isFiniteNumber(rearmAt)) {
+      return new Response(JSON.stringify({ error: "Invalid request" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    let failureInput: FailureInput | null = null;
+
+    if (failure !== undefined) {
+      failureInput = parseFailureInput(failure);
+
+      if (!failureInput) {
+        return new Response(JSON.stringify({ error: "Invalid request" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+    }
+
+    // failure/rearmAt address a specific job row, so neither is actionable without jobId.
+    if ((failureInput || rearmAt !== undefined) && jobId === undefined) {
       return new Response(JSON.stringify({ error: "Invalid request" }), {
         status: 400,
         headers: { "Content-Type": "application/json" },
@@ -612,6 +723,15 @@ http.route({
       await ctx.runMutation(internal.strategies.updateLastRunInternal, {
         id: strategyId as Id<"strategies">,
         lastRun: Date.now(),
+      });
+    }
+
+    if (jobId) {
+      await ctx.runMutation(internal.scheduledJobs.recordOutcome, {
+        jobId: jobId as Id<"scheduledJobs">,
+        error: failureInput ? failureInput.error : undefined,
+        clearError: failureInput ? undefined : true,
+        rearmAt: rearmAt as number | undefined,
       });
     }
 

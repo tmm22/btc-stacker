@@ -1,5 +1,6 @@
 import { internalQuery, internalMutation } from "./_generated/server";
 import { v } from "convex/values";
+import { strategyConfigValidator } from "./validators";
 
 export const list = internalQuery({
   args: { userId: v.id("users") },
@@ -58,34 +59,7 @@ export const create = internalMutation({
       v.literal("volatility")
     ),
     enabled: v.boolean(),
-    config: v.object({
-      amountAUD: v.optional(v.number()),
-      frequency: v.optional(v.string()),
-      targetGrowthAUD: v.optional(v.number()),
-      baseAmountAUD: v.optional(v.number()),
-      multiplierBelow200MA: v.optional(v.number()),
-      rsiThresholds: v.optional(
-        v.object({
-          below30: v.number(),
-          below40: v.number(),
-          below50: v.number(),
-        })
-      ),
-      drawdownTiers: v.optional(
-        v.object({
-          down15: v.number(),
-          down30: v.number(),
-          down50: v.number(),
-          down70: v.number(),
-        })
-      ),
-      volTiers: v.optional(
-        v.object({
-          above60: v.number(),
-          above80: v.number(),
-        })
-      ),
-    }),
+    config: strategyConfigValidator,
   },
   handler: async (ctx, args) => {
     return await ctx.db.insert("strategies", {
@@ -101,36 +75,7 @@ export const update = internalMutation({
   args: {
     id: v.id("strategies"),
     enabled: v.optional(v.boolean()),
-    config: v.optional(
-      v.object({
-        amountAUD: v.optional(v.number()),
-        frequency: v.optional(v.string()),
-        targetGrowthAUD: v.optional(v.number()),
-        baseAmountAUD: v.optional(v.number()),
-        multiplierBelow200MA: v.optional(v.number()),
-        rsiThresholds: v.optional(
-          v.object({
-            below30: v.number(),
-            below40: v.number(),
-            below50: v.number(),
-          })
-        ),
-        drawdownTiers: v.optional(
-          v.object({
-            down15: v.number(),
-            down30: v.number(),
-            down50: v.number(),
-            down70: v.number(),
-          })
-        ),
-        volTiers: v.optional(
-          v.object({
-            above60: v.number(),
-            above80: v.number(),
-          })
-        ),
-      })
-    ),
+    config: v.optional(strategyConfigValidator),
     lastRun: v.optional(v.number()),
   },
   handler: async (ctx, args) => {

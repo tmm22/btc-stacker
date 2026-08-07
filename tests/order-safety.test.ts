@@ -131,7 +131,7 @@ describe("order placement is not retried on ambiguous failures", () => {
   });
 });
 
-describe("an explicitly configured zero amount never buys", () => {
+describe("a strategy only ever spends the amount it was configured with", () => {
   test("dca with amountAUD 0 does not buy", () => {
     const result = executeStrategy(
       "dca",
@@ -143,8 +143,33 @@ describe("an explicitly configured zero amount never buys", () => {
     expect(result.amountAUD).toBe(0);
   });
 
-  test("an omitted amountAUD still falls back to the default", () => {
+  test("an omitted amountAUD never buys a default amount", () => {
     const result = executeStrategy("dca", { frequency: "monthly" }, marketData);
+
+    expect(result.shouldBuy).toBe(false);
+    expect(result.amountAUD).toBe(0);
+    expect(result.reason).toContain("not set");
+  });
+
+  test("an omitted base amount never buys a default amount", () => {
+    for (const type of ["moving_average", "rsi", "drawdown", "volatility"] as const) {
+      const result = executeStrategy(type, {}, marketData);
+
+      expect(result.shouldBuy).toBe(false);
+      expect(result.amountAUD).toBe(0);
+    }
+  });
+
+  test("an omitted targetGrowthAUD never buys a default amount", () => {
+    const result = executeStrategy("value_averaging", {}, marketData);
+
+    expect(result.shouldBuy).toBe(false);
+    expect(result.amountAUD).toBe(0);
+  });
+
+  test("an unset multiplier is executed as 1x, never as a default multiplier", () => {
+    const belowMA = { ...marketData, ma200: 200000 };
+    const result = executeStrategy("moving_average", { baseAmountAUD: 100 }, belowMA);
 
     expect(result.shouldBuy).toBe(true);
     expect(result.amountAUD).toBe(100);

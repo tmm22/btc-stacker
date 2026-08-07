@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createBitarooClient, BitarooApiError } from "@/lib/bitaroo";
+import {
+  createBitarooClient,
+  BitarooApiError,
+  TAKER_FEE_RATE,
+  BALANCE_SAFETY_MARGIN,
+} from "@/lib/bitaroo";
 import { getConvexHttpActionsUrl } from "@/lib/convex-http";
 import { reconcileOrder } from "@/lib/order-reconciliation";
 import { rotateCiphertextIfNeeded } from "@/lib/crypto";
@@ -8,6 +13,7 @@ import { executeStrategy, StrategyType, StrategyConfig } from "@/lib/strategies"
 
 const DEFAULT_SLIPPAGE_PERCENT = 1;
 const EXECUTION_BUDGET_MS = 45000;
+const FAILURE_REARM_DELAY_MS = 15 * 60 * 1000;
 
 export const maxDuration = 60;
 
@@ -43,6 +49,9 @@ interface ExecutionResult {
   jobId: string;
   success: boolean;
   executed: boolean;
+  // Only set on failures that provably happened before the order POST was sent and
+  // that a retry could plausibly resolve. See the re-arm rules below.
+  rearmable?: boolean;
   orderId?: number;
   amountAUD?: number;
   price?: number;
@@ -52,19 +61,24 @@ interface ExecutionResult {
   reason?: string;
 }
 
+interface PurchasePayload {
+  userId: string;
+  strategyId: string;
+  strategyType: string;
+  amountAUD: number;
+  price: number;
+  btcReceived: number;
+  orderId: string;
+  status: PurchaseStatus;
+}
+
 interface RecordExecutionPayload {
   attemptKey: string;
   strategyId?: string;
-  purchase?: {
-    userId: string;
-    strategyId: string;
-    strategyType: string;
-    amountAUD: number;
-    price: number;
-    btcReceived: number;
-    orderId: string;
-    status: PurchaseStatus;
-  };
+  jobId?: string;
+  failure?: { error: string };
+  rearmAt?: number;
+  purchase?: PurchasePayload;
 }
 
 async function claimDueJobs(
@@ -126,14 +140,22 @@ async function upsertEncryptedKeysToConvex(convexUrl: string, cronSecret: string
   }
 }
 
-async function executeJob(job: DueJob, fullApiKey: string | null): Promise<ExecutionResult> {
+async function executeJob(
+  job: DueJob,
+  fullApiKey: string | null,
+  // Must never throw: a throw here would be reported as "no order placed" and re-armed
+  // for retry, which would double-buy.
+  recordPurchase: (purchase: PurchasePayload) => Promise<void>
+): Promise<ExecutionResult> {
   const { job: jobData, user, strategy } = job;
 
   if (!user || !strategy || !fullApiKey) {
+    // Credentials that cannot be decrypted do not heal on a retry; only a new key does.
     return {
       jobId: jobData._id,
       success: false,
       executed: false,
+      rearmable: false,
       error: "Missing user or strategy data",
     };
   }
@@ -147,6 +169,11 @@ async function executeJob(job: DueJob, fullApiKey: string | null): Promise<Execu
     };
   }
 
+  // Flipped immediately before buyWithAUD. Everything from that point on is ambiguous:
+  // a thrown error may still have left an order on the exchange, so the attempt must
+  // never be retried. Only failures raised while this is false may be re-armed.
+  let orderAttempted = false;
+
   try {
     const client = createBitarooClient(fullApiKey);
     const marketData = await fetchMarketDataWithAth(fullApiKey);
@@ -158,6 +185,19 @@ async function executeJob(job: DueJob, fullApiKey: string | null): Promise<Execu
     );
 
     if (!result.shouldBuy) {
+      // A strategy that could not read its indicator has not run, it has been skipped.
+      // Reporting it as a failure both records the reason on the job and re-arms it, so
+      // a market-data outage costs a delay rather than the whole scheduled slot.
+      if (result.degraded) {
+        return {
+          jobId: jobData._id,
+          success: false,
+          executed: false,
+          rearmable: true,
+          error: result.reason,
+        };
+      }
+
       return {
         jobId: jobData._id,
         success: true,
@@ -172,15 +212,23 @@ async function executeJob(job: DueJob, fullApiKey: string | null): Promise<Execu
     );
     const availableAUD = parseFloat(audBalance?.available || "0");
 
-    if (availableAUD < result.amountAUD) {
+    const requiredAUD =
+      result.amountAUD * (1 + TAKER_FEE_RATE + BALANCE_SAFETY_MARGIN);
+
+    if (availableAUD < requiredAUD) {
+      const shortfall = requiredAUD - availableAUD;
+      // Only a deposit fixes this, so retrying every few minutes would just burn the
+      // cron budget until the next scheduled slot.
       return {
         jobId: jobData._id,
         success: false,
         executed: false,
-        error: `Insufficient balance. Available: $${availableAUD.toFixed(2)}, Required: $${result.amountAUD.toFixed(2)}`,
+        rearmable: false,
+        error: `Insufficient balance. Available: $${availableAUD.toFixed(2)}, Required: $${requiredAUD.toFixed(2)} (order plus exchange fee), Shortfall: $${shortfall.toFixed(2)}`,
       };
     }
 
+    orderAttempted = true;
     const order = await client.buyWithAUD(
       String(result.amountAUD),
       DEFAULT_SLIPPAGE_PERCENT
@@ -192,6 +240,19 @@ async function executeJob(job: DueJob, fullApiKey: string | null): Promise<Execu
     let price = priceWithSlippage;
     let btcReceived = result.amountAUD / priceWithSlippage;
     let status: PurchaseStatus = "pending";
+
+    // Reconciliation costs several more Bitaroo calls inside a 60s function budget.
+    // Record the order first so an overrun can never leave spent money unrecorded.
+    await recordPurchase({
+      userId: jobData.userId,
+      strategyId: jobData.strategyId,
+      strategyType: strategy.type,
+      amountAUD,
+      price,
+      btcReceived,
+      orderId: String(order.orderId),
+      status,
+    });
 
     try {
       const reconciled = await reconcileOrder(client, order.orderId);
@@ -233,6 +294,7 @@ async function executeJob(job: DueJob, fullApiKey: string | null): Promise<Execu
       jobId: jobData._id,
       success: false,
       executed: false,
+      rearmable: !orderAttempted,
       error: message,
     };
   }
@@ -312,17 +374,36 @@ export async function GET(request: NextRequest) {
         }
       }
 
-      const result = await executeJob(dueJob, fullApiKey);
+      const recordPurchase = async (purchase: PurchasePayload): Promise<void> => {
+        try {
+          await recordExecution(convexUrl, cronSecret, {
+            attemptKey: dueJob.attemptKey,
+            jobId: dueJob.job._id,
+            strategyId: dueJob.job.strategyId,
+            purchase,
+          });
+        } catch (error) {
+          console.error(
+            "Failed to record placed order:",
+            error instanceof Error ? error.message : "Unknown error"
+          );
+        }
+      };
+
+      const result = await executeJob(dueJob, fullApiKey, recordPurchase);
       results.push(result);
 
       const payload: RecordExecutionPayload = {
         attemptKey: dueJob.attemptKey,
+        jobId: dueJob.job._id,
       };
 
       if (dueJob.strategy) {
         payload.strategyId = dueJob.job.strategyId;
       }
 
+      // Same attemptKey as the pre-reconciliation record, so this refines that attempt
+      // rather than creating a second purchase row.
       if (dueJob.strategy && dueJob.user && result.executed && result.orderId !== undefined) {
         payload.purchase = {
           userId: dueJob.job.userId,
@@ -334,6 +415,19 @@ export async function GET(request: NextRequest) {
           orderId: String(result.orderId),
           status: result.status ?? "pending",
         };
+      }
+
+      if (!result.success) {
+        payload.failure = { error: result.error ?? "Unknown error" };
+
+        // claimDue advanced nextRun before the order was attempted, so a transient
+        // failure would otherwise skip the entire slot. Only executeJob knows whether
+        // the failure happened before the order POST was sent - a missing orderId does
+        // not prove it, because a timeout or dropped connection can leave an accepted
+        // order behind. Convex caps how many times a job re-arms in a row.
+        if (result.rearmable) {
+          payload.rearmAt = Date.now() + FAILURE_REARM_DELAY_MS;
+        }
       }
 
       let recorded = false;

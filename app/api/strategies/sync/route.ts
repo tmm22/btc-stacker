@@ -10,47 +10,94 @@ const strategyConfigSchema = z.object({
   targetGrowthAUD: z.number().nonnegative().optional(),
   baseAmountAUD: z.number().nonnegative().optional(),
   multiplierBelow200MA: z.number().positive().optional(),
+  // Tier multipliers are individually optional: clearing one field must not block the
+  // whole sync, and an unset multiplier is executed as 1x rather than as a default.
   rsiThresholds: z
     .object({
-      below30: z.number().positive(),
-      below40: z.number().positive(),
-      below50: z.number().positive(),
+      below30: z.number().positive().optional(),
+      below40: z.number().positive().optional(),
+      below50: z.number().positive().optional(),
     })
     .optional(),
   drawdownTiers: z
     .object({
-      down15: z.number().positive(),
-      down30: z.number().positive(),
-      down50: z.number().positive(),
-      down70: z.number().positive(),
+      down15: z.number().positive().optional(),
+      down30: z.number().positive().optional(),
+      down50: z.number().positive().optional(),
+      down70: z.number().positive().optional(),
     })
     .optional(),
   volTiers: z
     .object({
-      above60: z.number().positive(),
-      above80: z.number().positive(),
+      above60: z.number().positive().optional(),
+      above80: z.number().positive().optional(),
     })
     .optional(),
 });
 
-const syncStrategiesSchema = z.object({
-  strategies: z
-    .array(
-      z.object({
-        type: z.enum([
-          "dca",
-          "value_averaging",
-          "moving_average",
-          "rsi",
-          "drawdown",
-          "volatility",
-        ]),
-        enabled: z.boolean(),
-        config: strategyConfigSchema,
-      })
-    )
-    .min(1),
+const strategyEntrySchema = z.object({
+  type: z.enum([
+    "dca",
+    "value_averaging",
+    "moving_average",
+    "rsi",
+    "drawdown",
+    "volatility",
+  ]),
+  enabled: z.boolean(),
+  config: strategyConfigSchema,
 });
+
+// Only the envelope is validated as a whole. Each strategy is validated on its own
+// below so one out-of-range field cannot block saving the five that are fine.
+const syncEnvelopeSchema = z.object({
+  strategies: z.array(z.unknown()).min(1),
+});
+
+type StrategyEntry = z.infer<typeof strategyEntrySchema>;
+
+interface RejectedStrategy {
+  type: string;
+  message: string;
+}
+
+function describeEntryType(entry: unknown): string {
+  const type = (entry as { type?: unknown })?.type;
+  return typeof type === "string" ? type : "unknown";
+}
+
+function describeIssues(issues: z.ZodIssue[]): string {
+  return issues
+    .map((issue) => {
+      const path = issue.path.join(".");
+      return path ? `${path}: ${issue.message}` : issue.message;
+    })
+    .join("; ");
+}
+
+function partitionStrategies(entries: unknown[]): {
+  valid: StrategyEntry[];
+  rejected: RejectedStrategy[];
+} {
+  const valid: StrategyEntry[] = [];
+  const rejected: RejectedStrategy[] = [];
+
+  for (const entry of entries) {
+    const parsed = strategyEntrySchema.safeParse(entry);
+
+    if (parsed.success) {
+      valid.push(parsed.data);
+      continue;
+    }
+
+    rejected.push({
+      type: describeEntryType(entry),
+      message: describeIssues(parsed.error.issues),
+    });
+  }
+
+  return { valid, rejected };
+}
 
 function logApiError(context: string, error: unknown): void {
   if (error instanceof Error) {
@@ -76,7 +123,15 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
-    const validatedData = syncStrategiesSchema.parse(body);
+    const envelope = syncEnvelopeSchema.parse(body);
+    const { valid, rejected } = partitionStrategies(envelope.strategies);
+
+    if (valid.length === 0) {
+      return NextResponse.json(
+        { error: "Invalid request", invalid: rejected },
+        { status: 400 }
+      );
+    }
 
     const convexUrl = getConvexHttpActionsUrl();
     const cronSecret = process.env.CRON_SECRET;
@@ -89,7 +144,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const strategies = validatedData.strategies.map((strategy) => {
+    const strategies = valid.map((strategy) => {
       const cronExpression = frequencyToCronExpression(
         strategy.config.frequency ?? "daily"
       );
@@ -141,7 +196,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const response = NextResponse.json({ success: true });
+    // The strategies that passed validation are saved; the rejected ones are named so
+    // the dashboard can say which configuration is not on the server.
+    const response = NextResponse.json({ success: true, invalid: rejected });
     if (rotatedCiphertext) {
       response.headers.set("X-Encrypted-Api-Key-Rotated", rotatedCiphertext);
     }

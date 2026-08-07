@@ -17,6 +17,7 @@ import type * as purchases from "../purchases.js";
 import type * as scheduledJobs from "../scheduledJobs.js";
 import type * as strategies from "../strategies.js";
 import type * as users from "../users.js";
+import type * as validators from "../validators.js";
 
 import type {
   ApiFromModules,
@@ -34,6 +35,7 @@ declare const fullApi: ApiFromModules<{
   scheduledJobs: typeof scheduledJobs;
   strategies: typeof strategies;
   users: typeof users;
+  validators: typeof validators;
 }>;
 
 /**

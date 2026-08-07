@@ -6,17 +6,9 @@ import {
   calculatePeriodsSinceStart,
 } from "./value-averaging";
 import { calculateMovingAverageStrategy, MovingAverageConfig } from "./moving-average";
-import { calculateRSIStrategy, RSIConfig, getDefaultRSIThresholds } from "./rsi";
-import {
-  calculateDrawdownStrategy,
-  DrawdownConfig,
-  getDefaultDrawdownTiers,
-} from "./drawdown";
-import {
-  calculateVolatilityStrategy,
-  VolatilityConfig,
-  getDefaultVolTiers,
-} from "./volatility";
+import { calculateRSIStrategy, RSIConfig } from "./rsi";
+import { calculateDrawdownStrategy, DrawdownConfig } from "./drawdown";
+import { calculateVolatilityStrategy, VolatilityConfig } from "./volatility";
 import { MarketData } from "../market-data";
 
 export type StrategyType =
@@ -34,19 +26,19 @@ export interface StrategyConfig {
   baseAmountAUD?: number;
   multiplierBelow200MA?: number;
   rsiThresholds?: {
-    below30: number;
-    below40: number;
-    below50: number;
+    below30?: number;
+    below40?: number;
+    below50?: number;
   };
   drawdownTiers?: {
-    down15: number;
-    down30: number;
-    down50: number;
-    down70: number;
+    down15?: number;
+    down30?: number;
+    down50?: number;
+    down70?: number;
   };
   volTiers?: {
-    above60: number;
-    above80: number;
+    above60?: number;
+    above80?: number;
   };
 }
 
@@ -54,6 +46,9 @@ export interface StrategyExecutionResult {
   strategyType: StrategyType;
   amountAUD: number;
   shouldBuy: boolean;
+  // True when the strategy could not be evaluated because its driving indicator was
+  // unavailable. The caller reports this rather than treating it as a clean skip.
+  degraded?: boolean;
   reason: string;
   marketData: {
     price: number;
@@ -68,6 +63,31 @@ export interface PortfolioContext {
   currentBTCBalance: number;
   totalInvestedAUD: number;
   startDate: Date;
+}
+
+// Must match the fallback the sync route uses to build the cron expression, so the
+// cadence a strategy is scheduled at is the cadence it is computed at.
+const DEFAULT_FREQUENCY = "daily" as const;
+
+const amountLabels: Record<StrategyType, string> = {
+  dca: "Purchase amount",
+  value_averaging: "Target growth per period",
+  moving_average: "Base amount",
+  rsi: "Base amount",
+  drawdown: "Base amount",
+  volatility: "Base amount",
+};
+
+// The configured amount is the only thing that authorises spending, so an absent one
+// is never replaced by a default: the UI omits the key entirely when the field is
+// cleared, and defaulting here would buy money the user did not ask to spend.
+function configuredAmount(value: number | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+// An unset multiplier means "no amplification" rather than a default that spends more.
+function configuredMultiplier(value: number | undefined): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 1;
 }
 
 function computeStrategy(
@@ -88,11 +108,35 @@ function computeStrategy(
     },
   };
 
+  const unsetAmount: StrategyExecutionResult = {
+    ...baseResult,
+    amountAUD: 0,
+    shouldBuy: false,
+    reason: `${amountLabels[strategyType]} is not set - nothing to buy.`,
+  };
+
+  // The multipliers are the whole point of an indicator strategy. Without the indicator
+  // the base amount would be spent blind, so the run is skipped and reported instead.
+  const unavailableIndicator = (indicator: string): StrategyExecutionResult => ({
+    ...baseResult,
+    amountAUD: 0,
+    shouldBuy: false,
+    degraded: true,
+    reason: marketData.degradedReason
+      ? `${indicator} is unavailable - skipping instead of buying without it. ${marketData.degradedReason}`
+      : `${indicator} is unavailable - skipping instead of buying without it.`,
+  });
+
   switch (strategyType) {
     case "dca": {
+      const amountAUD = configuredAmount(config.amountAUD);
+      if (amountAUD === null) {
+        return unsetAmount;
+      }
+
       const dcaConfig: DCAConfig = {
-        amountAUD: config.amountAUD ?? 100,
-        frequency: config.frequency ?? "weekly",
+        amountAUD,
+        frequency: config.frequency ?? DEFAULT_FREQUENCY,
       };
       const result = calculateDCAAmount(dcaConfig);
       return {
@@ -103,18 +147,23 @@ function computeStrategy(
     }
 
     case "value_averaging": {
+      const targetGrowthAUD = configuredAmount(config.targetGrowthAUD);
+      if (targetGrowthAUD === null) {
+        return unsetAmount;
+      }
+
       if (!portfolioContext) {
         return {
           ...baseResult,
-          amountAUD: config.targetGrowthAUD ?? 100,
+          amountAUD: targetGrowthAUD,
           shouldBuy: true,
           reason: "No portfolio context available. Using target growth as purchase amount.",
         };
       }
 
       const vaConfig: ValueAveragingConfig = {
-        targetGrowthAUD: config.targetGrowthAUD ?? 100,
-        frequency: config.frequency ?? "weekly",
+        targetGrowthAUD,
+        frequency: config.frequency ?? DEFAULT_FREQUENCY,
       };
 
       const periods = calculatePeriodsSinceStart(
@@ -138,9 +187,18 @@ function computeStrategy(
     }
 
     case "moving_average": {
+      const baseAmountAUD = configuredAmount(config.baseAmountAUD);
+      if (baseAmountAUD === null) {
+        return unsetAmount;
+      }
+
+      if (marketData.ma200 === null) {
+        return unavailableIndicator("200-day moving average");
+      }
+
       const maConfig: MovingAverageConfig = {
-        baseAmountAUD: config.baseAmountAUD ?? 100,
-        multiplierBelow200MA: config.multiplierBelow200MA ?? 2,
+        baseAmountAUD,
+        multiplierBelow200MA: configuredMultiplier(config.multiplierBelow200MA),
       };
       const result = calculateMovingAverageStrategy(
         maConfig,
@@ -155,9 +213,22 @@ function computeStrategy(
     }
 
     case "rsi": {
+      const baseAmountAUD = configuredAmount(config.baseAmountAUD);
+      if (baseAmountAUD === null) {
+        return unsetAmount;
+      }
+
+      if (marketData.rsi14 === null) {
+        return unavailableIndicator("RSI");
+      }
+
       const rsiConfig: RSIConfig = {
-        baseAmountAUD: config.baseAmountAUD ?? 100,
-        rsiThresholds: config.rsiThresholds ?? getDefaultRSIThresholds(),
+        baseAmountAUD,
+        rsiThresholds: {
+          below30: configuredMultiplier(config.rsiThresholds?.below30),
+          below40: configuredMultiplier(config.rsiThresholds?.below40),
+          below50: configuredMultiplier(config.rsiThresholds?.below50),
+        },
       };
       const result = calculateRSIStrategy(rsiConfig, marketData.rsi14);
       return {
@@ -168,9 +239,23 @@ function computeStrategy(
     }
 
     case "drawdown": {
+      const baseAmountAUD = configuredAmount(config.baseAmountAUD);
+      if (baseAmountAUD === null) {
+        return unsetAmount;
+      }
+
+      if ((marketData.athAUD ?? null) === null) {
+        return unavailableIndicator("All-time high");
+      }
+
       const drawdownConfig: DrawdownConfig = {
-        baseAmountAUD: config.baseAmountAUD ?? 100,
-        drawdownTiers: config.drawdownTiers ?? getDefaultDrawdownTiers(),
+        baseAmountAUD,
+        drawdownTiers: {
+          down15: configuredMultiplier(config.drawdownTiers?.down15),
+          down30: configuredMultiplier(config.drawdownTiers?.down30),
+          down50: configuredMultiplier(config.drawdownTiers?.down50),
+          down70: configuredMultiplier(config.drawdownTiers?.down70),
+        },
       };
       const result = calculateDrawdownStrategy(
         drawdownConfig,
@@ -185,9 +270,21 @@ function computeStrategy(
     }
 
     case "volatility": {
+      const baseAmountAUD = configuredAmount(config.baseAmountAUD);
+      if (baseAmountAUD === null) {
+        return unsetAmount;
+      }
+
+      if ((marketData.vol30 ?? null) === null) {
+        return unavailableIndicator("30-day volatility");
+      }
+
       const volConfig: VolatilityConfig = {
-        baseAmountAUD: config.baseAmountAUD ?? 100,
-        volTiers: config.volTiers ?? getDefaultVolTiers(),
+        baseAmountAUD,
+        volTiers: {
+          above60: configuredMultiplier(config.volTiers?.above60),
+          above80: configuredMultiplier(config.volTiers?.above80),
+        },
       };
       const result = calculateVolatilityStrategy(
         volConfig,
@@ -212,6 +309,10 @@ export function executeStrategy(
   portfolioContext?: PortfolioContext
 ): StrategyExecutionResult {
   const result = computeStrategy(strategyType, config, marketData, portfolioContext);
+
+  if (!result.shouldBuy) {
+    return result;
+  }
 
   if (!Number.isFinite(result.amountAUD) || result.amountAUD <= 0) {
     return {

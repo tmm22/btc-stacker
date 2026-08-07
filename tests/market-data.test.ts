@@ -1,9 +1,11 @@
-import { describe, test, expect } from "bun:test";
+import { describe, test, expect, beforeEach, afterAll, mock } from "bun:test";
 import {
   calculateSMA,
   calculateRSI,
   calculate200DayMA,
   calculateRealizedVolatility,
+  fetchMarketData,
+  clearCache,
 } from "../lib/market-data";
 
 describe("Market Data Calculations", () => {
@@ -135,5 +137,105 @@ describe("Market Data Calculations", () => {
 
       expect(result).toBe(0);
     });
+  });
+});
+
+describe("fetchMarketData", () => {
+  const CURRENT_PRICE = 150000;
+  const HISTORICAL_PRICE = 100000;
+  const originalFetch = global.fetch;
+
+  function priceResponse(): Response {
+    return {
+      ok: true,
+      headers: new Headers(),
+      json: () => Promise.resolve({ bitcoin: { aud: CURRENT_PRICE } }),
+    } as unknown as Response;
+  }
+
+  function historyResponse(): Response {
+    return {
+      ok: true,
+      headers: new Headers(),
+      json: () =>
+        Promise.resolve({
+          prices: Array(365)
+            .fill(HISTORICAL_PRICE)
+            .map((price, index) => [index, price]),
+        }),
+    } as unknown as Response;
+  }
+
+  beforeEach(() => {
+    clearCache();
+  });
+
+  afterAll(() => {
+    global.fetch = originalFetch;
+    clearCache();
+  });
+
+  test("computes indicators when both requests succeed", async () => {
+    global.fetch = mock((url: string) =>
+      Promise.resolve(url.includes("market_chart") ? historyResponse() : priceResponse())
+    ) as unknown as typeof fetch;
+
+    try {
+      const result = await fetchMarketData();
+
+      expect(result.price).toBe(CURRENT_PRICE);
+      expect(result.ma200).toBeCloseTo(100250, 6);
+      expect(result.rsi14).toBe(100);
+      expect(result.vol30).not.toBeNull();
+      expect(result.high365).toBe(CURRENT_PRICE);
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  test("keeps the price and nulls the indicators when history is unavailable", async () => {
+    global.fetch = mock((url: string) => {
+      if (url.includes("market_chart")) {
+        return Promise.resolve({
+          ok: false,
+          status: 404,
+          headers: new Headers(),
+        } as unknown as Response);
+      }
+      return Promise.resolve(priceResponse());
+    }) as unknown as typeof fetch;
+
+    try {
+      const result = await fetchMarketData();
+
+      expect(result.price).toBe(CURRENT_PRICE);
+      expect(result.ma200).toBeNull();
+      expect(result.rsi14).toBeNull();
+      expect(result.vol30).toBeNull();
+      expect(result.high365).toBeNull();
+      expect(result.athAUD).toBeNull();
+      expect(result.drawdownPercent).toBeNull();
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  test("still throws when the current price is unavailable", async () => {
+    global.fetch = mock((url: string) => {
+      if (url.includes("market_chart")) {
+        return Promise.resolve(historyResponse());
+      }
+      return Promise.resolve({
+        ok: false,
+        status: 404,
+        headers: new Headers(),
+      } as unknown as Response);
+    }) as unknown as typeof fetch;
+
+    try {
+      await expect(fetchMarketData()).rejects.toThrow("Market data request failed");
+    } finally {
+      global.fetch = originalFetch;
+    }
   });
 });

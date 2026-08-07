@@ -26,6 +26,9 @@ export interface MarketData {
   athAUD: number | null;
   drawdownPercent: number | null;
   timestamp: number;
+  // Set only when the indicators are missing because the history request failed, so a
+  // strategy that skips can say why instead of reporting a clean "no purchase needed".
+  degradedReason?: string;
 }
 
 interface CacheEntry<T> {
@@ -298,10 +301,37 @@ export function calculateRealizedVolatility(
 }
 
 export async function fetchMarketData(apiKey?: string): Promise<MarketData> {
+  // History only feeds the indicators. Losing it must not block strategies that need
+  // no indicators (plain DCA), so the price is the only fatal dependency here. Every
+  // indicator-driven strategy skips instead of buying blind - see lib/strategies.
+  let degradedReason: string | undefined;
+
   const [currentPrice, historicalPrices] = await Promise.all([
     apiKey ? fetchBitcoinPriceFromBitaroo(apiKey) : fetchBitcoinPriceAUD(),
-    fetchHistoricalPrices(365),
+    fetchHistoricalPrices(365).catch((error) => {
+      const message = error instanceof Error ? error.message : "Unknown error";
+      console.error(
+        "Failed to fetch historical prices, indicators unavailable:",
+        message
+      );
+      degradedReason = `Price history unavailable: ${message}`;
+      return null;
+    }),
   ]);
+
+  if (historicalPrices === null) {
+    return {
+      price: currentPrice,
+      ma200: null,
+      rsi14: null,
+      vol30: null,
+      high365: null,
+      athAUD: null,
+      drawdownPercent: null,
+      timestamp: Date.now(),
+      degradedReason,
+    };
+  }
 
   const allPrices = [...historicalPrices, currentPrice];
 

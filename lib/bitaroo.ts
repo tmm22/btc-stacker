@@ -5,6 +5,12 @@ const DEFAULT_TIMEOUT_MS = 30000;
 const MAX_RETRIES = 3;
 const INITIAL_RETRY_DELAY_MS = 1000;
 
+// Bitaroo charges the taker fee on top of the order value, so the AUD balance an
+// order needs is amountAUD * (1 + TAKER_FEE_RATE + BALANCE_SAFETY_MARGIN). The margin
+// absorbs price movement between the balance check and the fill.
+export const TAKER_FEE_RATE = 0.0019;
+export const BALANCE_SAFETY_MARGIN = 0.005;
+
 const BalanceSchema = z.object({
   assetSymbol: z.string(),
   available: z.string(),

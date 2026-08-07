@@ -66,6 +66,22 @@ export const create = internalMutation({
         .first();
 
       if (existing) {
+        // The executor records the order before reconciling it and again afterwards
+        // under the same attemptKey, so the second write refines the first rather than
+        // inserting a duplicate. A late "pending" re-send never undoes a reconciled row.
+        if (args.status === "pending" && existing.status !== "pending") {
+          return existing._id;
+        }
+
+        await ctx.db.patch(existing._id, {
+          strategyId: args.strategyId ?? existing.strategyId,
+          strategyType: args.strategyType,
+          amountAUD: args.amountAUD,
+          price: args.price,
+          btcReceived: args.btcReceived,
+          orderId: args.orderId,
+          status: args.status,
+        });
         return existing._id;
       }
     }

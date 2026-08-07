@@ -63,7 +63,7 @@ Convex HTTP actions (the routes in `convex/http.ts`) are served on the deploymen
 bunx convex dev
 ```
 
-Follow the prompts to create a new Convex project or link an existing one. This also pushes the schema and regenerates `convex/_generated`, which is required after any new table or function module (the `athState` table and `convex/athState.ts` are the most recent additions). Run `bunx convex codegen` if you only need the generated types refreshed.
+Follow the prompts to create a new Convex project or link an existing one. This also pushes the schema and regenerates `convex/_generated`, which is required after any new table, function module, or schema field (the most recent additions are `convex/validators.ts`, the loosened `strategies.config` validator, and the `lastError`/`lastErrorAt`/`rearmCount`/`lastRearmAt` fields on `scheduledJobs`). Run `bunx convex codegen` if you only need the generated types refreshed.
 
 ### 5. Run Development Server
 
@@ -215,6 +215,7 @@ Be aware of the tradeoff: in backtesting this was the most complementary signal 
 | `/api/bitaroo/trades` | GET | Fetch trade history |
 | `/api/strategies/execute` | POST | Execute a strategy |
 | `/api/strategies/sync` | POST | Sync strategy configs to Convex |
+| `/api/strategies/config` | GET | Read the strategy configs and schedules actually stored in Convex |
 | `/api/purchases` | GET/POST | Purchase history / record a purchase |
 | `/api/cron` | GET | Strategy executor, invoked hourly by the Convex cron |
 | `/api/settings` | POST | Save/test API keys |
@@ -223,6 +224,16 @@ Be aware of the tradeoff: in backtesting this was the most complementary signal 
 ### Strategy Sync
 
 Saving strategies in the dashboard posts them to `/api/strategies/sync`, which derives a cron expression and next run time from each strategy's frequency and forwards them to Convex. Convex upserts the strategy and its scheduled job, so the hourly Convex cron has something to execute - strategies that are never synced are never run.
+
+### Verifying your schedule
+
+The Strategies page hydrates from Convex via `GET /api/strategies/config`, so the values on screen are the ones that will actually be executed: the stored config, the derived cron expression, and each strategy's real next run, last run and last error. `localStorage` is only a fallback for the first paint and for when Convex cannot be reached; it is never the source of truth, and a value that exists only in `localStorage` has not been scheduled.
+
+Check this page after saving. If a strategy shows a next run of "never" it was not synced, and if it shows a last error that error is why the most recent scheduled run did not buy.
+
+**A strategy that is enabled with an amount of 0, or with no amount at all, will never buy.** Both are honoured literally as "do not buy" rather than being replaced by a default, so the strategy runs on schedule and places nothing. Clearing an amount field stores it as unset - the page then shows it as unset and warns that the strategy will never buy, and it stays unset on reload. Confirm the amount shown here is the amount you intended.
+
+An unset tier multiplier (RSI, drawdown, volatility) or an unset 200MA multiplier is executed as **1x**, so the strategy buys its base amount rather than a defaulted multiple of it. Clearing one multiplier does not block the rest of the configuration from syncing.
 
 ### Purchases
 
@@ -242,7 +253,7 @@ Placing an order is not idempotent - the Bitaroo API accepts no client order ID 
 
 1. `POST /cron/claim-due` runs `internal.scheduledJobs.claimDue`, a Convex **mutation**. Convex mutations are transactional and exactly-once, so within one transaction it selects due jobs, advances each job's `nextRun`, and stamps a deterministic `attemptKey` of `<jobId>:<previous nextRun>`.
 2. Only then does the executor place orders. Because `nextRun` was already advanced, a concurrent or repeated run sees nothing due and cannot re-place the order.
-3. `POST /cron/record-execution` writes the purchase keyed by `attemptKey`; a repeated call with the same key is a no-op.
+3. `POST /cron/record-execution` writes the purchase keyed by `attemptKey`. The executor records the order **before** reconciling it (so an overrun cannot leave spent money unrecorded) and again after, under the same key: the second write patches the existing row with the reconciled amount, price, BTC received and status instead of inserting a duplicate. A late `pending` re-send never overwrites an already-reconciled row.
 
 This yields **at-most-once** execution: if the executor crashes after the exchange accepts an order but before it is recorded, the result is a missing history row rather than a duplicate purchase. Reconcile those from the exchange rather than by re-running the job.
 
@@ -250,7 +261,13 @@ The claim protects the *job*, but a single claimed attempt must also not turn in
 
 Jobs are also claimed **one at a time** rather than as a batch. Claiming advances `nextRun` before the order is placed, so anything claimed but not executed is skipped until its next scheduled run; claiming singly bounds that loss to the job actually in flight rather than the whole batch. The executor stops claiming after 45 seconds (inside the 60-second function limit) and reports `budgetExhausted: true`; remaining jobs are picked up on the next hourly tick.
 
-A configured amount of **0 means "do not buy"** and is honoured literally - it is not treated as "unset" and silently replaced by the $100 default.
+A configured amount of **0 means "do not buy"**, and an **unset amount also means "do not buy"** - neither is silently replaced by a default. Nothing in the execution path invents an amount to spend.
+
+### Re-arming a failed run
+
+The claim advances `nextRun` before the order is attempted, so a failure would otherwise skip the whole slot. `record-execution` may therefore send a `rearmAt` that pulls `nextRun` earlier, but only for failures that **provably happened before the order request was sent** - the executor sets that flag immediately before calling `buyWithAUD`, and never afterwards. A missing order ID is not proof: a timeout or dropped connection can leave an accepted order on the exchange, and retrying it would double-buy.
+
+Failures that cannot heal on their own are not re-armed at all: undecryptable credentials need a new API key, and an insufficient balance needs a deposit. Convex additionally caps consecutive re-arms (3 within a 6-hour window) so no failure can loop on the hourly cron indefinitely; a successful run clears the counter.
 
 ## Security
 
@@ -275,7 +292,13 @@ A configured amount of **0 means "do not buy"** and is honoured literally - it i
 5. Set the Vercel build command to `bun run build:deploy`
 6. Deploy
 
-`build:deploy` runs `convex deploy --cmd 'bun run build'`, which pushes the Convex schema and functions **before** building the Next app. That ordering is load-bearing: the `athState` table and the `drawdown`/`volatility` strategy types must exist in the deployment before the app writes them, otherwise `/api/strategies/sync` reports those strategies as failed until the schema is pushed (the other strategies still sync - each entry is applied independently).
+`build:deploy` runs `convex deploy --cmd 'bun run build'`, which pushes the Convex schema and functions **before** building the Next app. That ordering is load-bearing: the deployed schema must already accept what the app writes, otherwise `/api/strategies/sync` reports those strategies as failed until the schema is pushed (the other strategies still sync - each entry is applied independently). The pieces that must be pushed first are:
+
+- the `athState` table and the `drawdown`/`volatility` strategy types
+- `convex/validators.ts`, which makes every key of `strategies.config` optional - the previously deployed validator required all tier keys to be present numbers, so a config with a cleared field is rejected until it is pushed
+- `lastError`, `lastErrorAt`, `rearmCount` and `lastRearmAt` on `scheduledJobs`, which `/cron/record-execution` writes on a failed run
+
+If the app is deployed first, the dashboard surfaces a 502 naming the strategies that could not be saved rather than storing a partial configuration.
 
 7. Set the Convex deployment's own environment variables (these live in Convex, not Vercel):
 
@@ -287,6 +310,12 @@ bunx convex env set --prod APP_URL https://your-app.vercel.app
 `CRON_SECRET` authenticates the Convex HTTP actions, and `APP_URL` is the deployed app the Convex cron calls each hour. If either is missing the cron logs an error and executes nothing - it fails closed rather than placing orders. There is no Vercel cron to configure; scheduling lives in `convex/crons.ts` (see [Scheduling & Timezones](#scheduling--timezones)).
 
 Use `/api/health` for uptime monitoring.
+
+### Funding requirements
+
+Bitaroo charges a taker fee on market buys, so an order needs more available AUD than its face amount. Both the scheduled executor and the dashboard's "Execute Now" require `amountAUD * (1 + TAKER_FEE_RATE + BALANCE_SAFETY_MARGIN)` - a 0.19% taker fee plus a 0.5% safety margin, both exported from `lib/bitaroo.ts` so every caller uses one definition. A $100 buy therefore needs about **$100.69** available, not $100.
+
+If the available balance is short, that scheduled run is **skipped, not retried** - the job's `nextRun` has already been advanced by the claim, so the purchase does not roll into the next interval. Keep the AUD balance topped up ahead of each run rather than funded exactly.
 
 ### Self-Hosted
 

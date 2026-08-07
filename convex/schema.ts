@@ -1,5 +1,6 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
+import { strategyConfigValidator } from "./validators";
 
 export default defineSchema({
   users: defineTable({
@@ -19,34 +20,7 @@ export default defineSchema({
       v.literal("volatility")
     ),
     enabled: v.boolean(),
-    config: v.object({
-      amountAUD: v.optional(v.number()),
-      frequency: v.optional(v.string()),
-      targetGrowthAUD: v.optional(v.number()),
-      baseAmountAUD: v.optional(v.number()),
-      multiplierBelow200MA: v.optional(v.number()),
-      rsiThresholds: v.optional(
-        v.object({
-          below30: v.number(),
-          below40: v.number(),
-          below50: v.number(),
-        })
-      ),
-      drawdownTiers: v.optional(
-        v.object({
-          down15: v.number(),
-          down30: v.number(),
-          down50: v.number(),
-          down70: v.number(),
-        })
-      ),
-      volTiers: v.optional(
-        v.object({
-          above60: v.number(),
-          above80: v.number(),
-        })
-      ),
-    }),
+    config: strategyConfigValidator,
     lastRun: v.optional(v.number()),
   }).index("by_user", ["userId"]),
 
@@ -79,6 +53,10 @@ export default defineSchema({
     nextRun: v.number(),
     lastRun: v.optional(v.number()),
     lastAttemptKey: v.optional(v.string()),
+    lastError: v.optional(v.string()),
+    lastErrorAt: v.optional(v.number()),
+    rearmCount: v.optional(v.number()),
+    lastRearmAt: v.optional(v.number()),
   })
     .index("by_user", ["userId"])
     .index("by_strategy", ["strategyId"])
