@@ -147,13 +147,20 @@ class BitarooClient {
   private async request<T>(
     endpoint: string,
     options: RequestInit = {},
-    schema: z.ZodType<T>
+    schema: z.ZodType<T>,
+    requestOptions: { idempotent?: boolean } = {}
   ): Promise<T> {
     const url = `${BITAROO_API_BASE}${endpoint}`;
     let lastError: Error | null = null;
     const hasBody = options.method === "POST" || options.method === "PUT" || options.method === "PATCH";
+    // Bitaroo accepts no client order id, so a re-sent write can execute twice. For
+    // non-idempotent requests only 429 may be retried: a rate-limited request was
+    // provably never executed. Ambiguous outcomes (5xx, timeout, dropped connection)
+    // must surface as errors rather than be re-sent.
+    const idempotent = requestOptions.idempotent !== false;
+    const maxAttempts = MAX_RETRIES;
 
-    for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), this.timeoutMs);
 
@@ -176,9 +183,11 @@ class BitarooClient {
 
         if (!response.ok) {
           const rawError = await response.text();
-          const isRetryable = isRetryableStatus(response.status);
+          const isRetryable = idempotent
+            ? isRetryableStatus(response.status)
+            : response.status === 429;
 
-          if (isRetryable && attempt < MAX_RETRIES - 1) {
+          if (isRetryable && attempt < maxAttempts - 1) {
             const retryAfterMs = getRetryAfterMs(response);
             const delayMs =
               retryAfterMs ?? INITIAL_RETRY_DELAY_MS * Math.pow(2, attempt);
@@ -222,7 +231,7 @@ class BitarooClient {
             undefined,
             true
           );
-          if (attempt < MAX_RETRIES - 1) {
+          if (idempotent && attempt < maxAttempts - 1) {
             await sleep(INITIAL_RETRY_DELAY_MS * Math.pow(2, attempt));
             continue;
           }
@@ -243,7 +252,7 @@ class BitarooClient {
             undefined,
             true
           );
-          if (attempt < MAX_RETRIES - 1) {
+          if (idempotent && attempt < maxAttempts - 1) {
             await sleep(INITIAL_RETRY_DELAY_MS * Math.pow(2, attempt));
             continue;
           }
@@ -301,7 +310,8 @@ class BitarooClient {
         method: "POST",
         body: JSON.stringify(params),
       },
-      CreateOrderResponseSchema
+      CreateOrderResponseSchema,
+      { idempotent: false }
     );
   }
 

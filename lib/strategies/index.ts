@@ -70,7 +70,7 @@ export interface PortfolioContext {
   startDate: Date;
 }
 
-export function executeStrategy(
+function computeStrategy(
   strategyType: StrategyType,
   config: StrategyConfig,
   marketData: MarketData,
@@ -91,8 +91,8 @@ export function executeStrategy(
   switch (strategyType) {
     case "dca": {
       const dcaConfig: DCAConfig = {
-        amountAUD: config.amountAUD || 100,
-        frequency: config.frequency || "weekly",
+        amountAUD: config.amountAUD ?? 100,
+        frequency: config.frequency ?? "weekly",
       };
       const result = calculateDCAAmount(dcaConfig);
       return {
@@ -106,15 +106,15 @@ export function executeStrategy(
       if (!portfolioContext) {
         return {
           ...baseResult,
-          amountAUD: config.targetGrowthAUD || 100,
+          amountAUD: config.targetGrowthAUD ?? 100,
           shouldBuy: true,
           reason: "No portfolio context available. Using target growth as purchase amount.",
         };
       }
 
       const vaConfig: ValueAveragingConfig = {
-        targetGrowthAUD: config.targetGrowthAUD || 100,
-        frequency: config.frequency || "weekly",
+        targetGrowthAUD: config.targetGrowthAUD ?? 100,
+        frequency: config.frequency ?? "weekly",
       };
 
       const periods = calculatePeriodsSinceStart(
@@ -139,8 +139,8 @@ export function executeStrategy(
 
     case "moving_average": {
       const maConfig: MovingAverageConfig = {
-        baseAmountAUD: config.baseAmountAUD || 100,
-        multiplierBelow200MA: config.multiplierBelow200MA || 2,
+        baseAmountAUD: config.baseAmountAUD ?? 100,
+        multiplierBelow200MA: config.multiplierBelow200MA ?? 2,
       };
       const result = calculateMovingAverageStrategy(
         maConfig,
@@ -156,8 +156,8 @@ export function executeStrategy(
 
     case "rsi": {
       const rsiConfig: RSIConfig = {
-        baseAmountAUD: config.baseAmountAUD || 100,
-        rsiThresholds: config.rsiThresholds || getDefaultRSIThresholds(),
+        baseAmountAUD: config.baseAmountAUD ?? 100,
+        rsiThresholds: config.rsiThresholds ?? getDefaultRSIThresholds(),
       };
       const result = calculateRSIStrategy(rsiConfig, marketData.rsi14);
       return {
@@ -169,8 +169,8 @@ export function executeStrategy(
 
     case "drawdown": {
       const drawdownConfig: DrawdownConfig = {
-        baseAmountAUD: config.baseAmountAUD || 100,
-        drawdownTiers: config.drawdownTiers || getDefaultDrawdownTiers(),
+        baseAmountAUD: config.baseAmountAUD ?? 100,
+        drawdownTiers: config.drawdownTiers ?? getDefaultDrawdownTiers(),
       };
       const result = calculateDrawdownStrategy(
         drawdownConfig,
@@ -186,8 +186,8 @@ export function executeStrategy(
 
     case "volatility": {
       const volConfig: VolatilityConfig = {
-        baseAmountAUD: config.baseAmountAUD || 100,
-        volTiers: config.volTiers || getDefaultVolTiers(),
+        baseAmountAUD: config.baseAmountAUD ?? 100,
+        volTiers: config.volTiers ?? getDefaultVolTiers(),
       };
       const result = calculateVolatilityStrategy(
         volConfig,
@@ -203,6 +203,26 @@ export function executeStrategy(
     default:
       throw new Error(`Unknown strategy type: ${strategyType}`);
   }
+}
+
+export function executeStrategy(
+  strategyType: StrategyType,
+  config: StrategyConfig,
+  marketData: MarketData,
+  portfolioContext?: PortfolioContext
+): StrategyExecutionResult {
+  const result = computeStrategy(strategyType, config, marketData, portfolioContext);
+
+  if (!Number.isFinite(result.amountAUD) || result.amountAUD <= 0) {
+    return {
+      ...result,
+      amountAUD: 0,
+      shouldBuy: false,
+      reason: `Configured purchase amount is $0.00 AUD - nothing to buy. (${result.reason})`,
+    };
+  }
+
+  return result;
 }
 
 export function combineStrategies(

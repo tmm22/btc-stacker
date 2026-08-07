@@ -244,7 +244,13 @@ Placing an order is not idempotent - the Bitaroo API accepts no client order ID 
 2. Only then does the executor place orders. Because `nextRun` was already advanced, a concurrent or repeated run sees nothing due and cannot re-place the order.
 3. `POST /cron/record-execution` writes the purchase keyed by `attemptKey`; a repeated call with the same key is a no-op.
 
-This yields **at-most-once** execution: if the executor crashes after the exchange accepts an order but before it is recorded, the result is a missing history row rather than a duplicate purchase. Reconcile those from the exchange rather than by re-running the job. For the same reason, order placement is deliberately **not** wrapped in a retrier - retrying a non-idempotent buy is precisely how double-spends happen.
+This yields **at-most-once** execution: if the executor crashes after the exchange accepts an order but before it is recorded, the result is a missing history row rather than a duplicate purchase. Reconcile those from the exchange rather than by re-running the job.
+
+The claim protects the *job*, but a single claimed attempt must also not turn into two orders at the HTTP layer. `BitarooClient.request()` retries idempotent reads on 429/502/503/504, timeouts and dropped connections, but `createOrder` passes `idempotent: false`, which narrows retries to **429 only**. A rate-limited request was provably never executed, so re-sending it is safe; every ambiguous outcome (5xx, client timeout, dropped connection) is one where the exchange may already have filled the order, so it surfaces as an error instead of being re-sent. Do not add a generic retrier around order placement.
+
+Jobs are also claimed **one at a time** rather than as a batch. Claiming advances `nextRun` before the order is placed, so anything claimed but not executed is skipped until its next scheduled run; claiming singly bounds that loss to the job actually in flight rather than the whole batch. The executor stops claiming after 45 seconds (inside the 60-second function limit) and reports `budgetExhausted: true`; remaining jobs are picked up on the next hourly tick.
+
+A configured amount of **0 means "do not buy"** and is honoured literally - it is not treated as "unset" and silently replaced by the $100 default.
 
 ## Security
 

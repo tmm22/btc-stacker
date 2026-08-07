@@ -7,6 +7,7 @@ import { fetchMarketDataWithAth } from "@/lib/ath";
 import { executeStrategy, StrategyType, StrategyConfig } from "@/lib/strategies";
 
 const DEFAULT_SLIPPAGE_PERCENT = 1;
+const EXECUTION_BUDGET_MS = 45000;
 
 export const maxDuration = 60;
 
@@ -66,12 +67,18 @@ interface RecordExecutionPayload {
   };
 }
 
-async function claimDueJobs(convexUrl: string, cronSecret: string): Promise<DueJob[]> {
+async function claimDueJobs(
+  convexUrl: string,
+  cronSecret: string,
+  limit: number
+): Promise<DueJob[]> {
   const response = await fetch(`${convexUrl}/cron/claim-due`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${cronSecret}`,
+      "Content-Type": "application/json",
     },
+    body: JSON.stringify({ limit }),
   });
 
   if (!response.ok) {
@@ -262,31 +269,46 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const dueJobs = await claimDueJobs(convexUrl, cronSecret);
-
-    if (dueJobs.length === 0) {
-      return NextResponse.json({
-        success: true,
-        message: "No due jobs to execute",
-        timestamp: Date.now(),
-        jobsProcessed: 0,
-      });
-    }
-
     const results: ExecutionResult[] = [];
+    const startedAt = Date.now();
+    let budgetExhausted = false;
 
-    for (const dueJob of dueJobs) {
+    // Claim one job at a time. Claiming advances nextRun before the order is placed,
+    // so anything claimed but not executed is skipped until its next scheduled run.
+    // Claiming singly bounds that loss to the job actually in flight.
+    for (;;) {
+      if (Date.now() - startedAt > EXECUTION_BUDGET_MS) {
+        budgetExhausted = true;
+        console.error("Execution budget exhausted; remaining due jobs deferred to the next tick");
+        break;
+      }
+
+      const batch = await claimDueJobs(convexUrl, cronSecret, 1);
+      const dueJob = batch[0];
+
+      if (!dueJob) {
+        break;
+      }
+
       let fullApiKey: string | null = null;
 
       if (dueJob.user) {
-        const keyIdRotated = rotateCiphertextIfNeeded(dueJob.user.encryptedApiKey);
-        const secretRotated = rotateCiphertextIfNeeded(dueJob.user.encryptedApiSecret);
-        fullApiKey = `${keyIdRotated.plaintext}.${secretRotated.plaintext}`;
-        if (keyIdRotated.rotatedCiphertext || secretRotated.rotatedCiphertext) {
-          await upsertEncryptedKeysToConvex(convexUrl, cronSecret, {
-            encryptedApiKey: keyIdRotated.rotatedCiphertext ?? dueJob.user.encryptedApiKey,
-            encryptedApiSecret: secretRotated.rotatedCiphertext ?? dueJob.user.encryptedApiSecret,
-          });
+        try {
+          const keyIdRotated = rotateCiphertextIfNeeded(dueJob.user.encryptedApiKey);
+          const secretRotated = rotateCiphertextIfNeeded(dueJob.user.encryptedApiSecret);
+          fullApiKey = `${keyIdRotated.plaintext}.${secretRotated.plaintext}`;
+          if (keyIdRotated.rotatedCiphertext || secretRotated.rotatedCiphertext) {
+            await upsertEncryptedKeysToConvex(convexUrl, cronSecret, {
+              encryptedApiKey: keyIdRotated.rotatedCiphertext ?? dueJob.user.encryptedApiKey,
+              encryptedApiSecret: secretRotated.rotatedCiphertext ?? dueJob.user.encryptedApiSecret,
+            });
+          }
+        } catch (error) {
+          console.error(
+            "Failed to decrypt stored API credentials:",
+            error instanceof Error ? error.message : "Unknown error"
+          );
+          fullApiKey = null;
         }
       }
 
@@ -314,7 +336,15 @@ export async function GET(request: NextRequest) {
         };
       }
 
-      const recorded = await recordExecution(convexUrl, cronSecret, payload);
+      let recorded = false;
+      try {
+        recorded = await recordExecution(convexUrl, cronSecret, payload);
+      } catch (error) {
+        console.error(
+          "Failed to record execution:",
+          error instanceof Error ? error.message : "Unknown error"
+        );
+      }
 
       if (!recorded) {
         result.success = false;
@@ -322,10 +352,20 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    if (results.length === 0) {
+      return NextResponse.json({
+        success: true,
+        message: "No due jobs to execute",
+        timestamp: Date.now(),
+        jobsProcessed: 0,
+      });
+    }
+
     return NextResponse.json({
       success: true,
       timestamp: Date.now(),
-      jobsProcessed: dueJobs.length,
+      jobsProcessed: results.length,
+      budgetExhausted,
       results,
     });
   } catch (error) {

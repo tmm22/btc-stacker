@@ -12,12 +12,17 @@ See https://docs.convex.dev/functions for more.
 | `/strategies/sync` | POST | Upsert strategies by type and their scheduled jobs |
 | `/purchases/list` | GET | List purchases, newest first (`?limit=`, default 50) |
 | `/purchases/record` | POST | Insert a purchase |
-| `/cron/record-execution` | POST | Patch a scheduled job's `nextRun`, optionally the strategy's `lastRun` and a purchase |
+| `/cron/claim-due` | POST | **Claims** due jobs: advances each `nextRun` and stamps an `attemptKey` in one transaction, then returns them hydrated with user and strategy. Optional body `{ limit }` (default 25; the executor passes 1). |
+| `/cron/record-execution` | POST | Records the outcome of a claimed attempt. Body `{ attemptKey, strategyId?, purchase? }` - `attemptKey` is **required**; it no longer takes `jobId` or `nextRun`, because the claim already advanced them. Repeating the same `attemptKey` is a no-op. |
 | `/ath` | GET | Read the stored all-time high (`{ athAUD: number \| null }`) |
 | `/ath` | POST | Raise the stored all-time high; rejects candidates more than 50% above the stored value unless `force: true` |
 | `/ath` | DELETE | Reset the stored all-time high: no query string clears it, `?athAUD=183000` sets an exact value |
 
 Set the Next.js `CONVEX_URL` env var to the `.convex.site` URL. `lib/convex-http.ts` rewrites a `.convex.cloud` value to `.convex.site` as a fallback.
+
+Scheduling lives in `crons.ts` (hourly at minute 17 UTC) and calls `cronTrigger.ts`, which invokes `/api/cron` on the app named by the `APP_URL` Convex env var. `CRON_SECRET` and `APP_URL` must both be set on the deployment (`bunx convex env set --prod ...`); if either is missing the trigger logs an error and executes nothing. There is deliberately no Vercel cron - two schedulers would place duplicate orders.
+
+Note that `claimDue` advances `nextRun` **before** any order is placed. That is what makes execution at-most-once, and it is why a claimed-but-unexecuted job is skipped rather than retried: re-running it could place a duplicate order, since the Bitaroo API has no idempotency key.
 
 After adding or changing a function module or table (for example `athState.ts` and the `athState` table), run `bunx convex dev` or `bunx convex codegen` to regenerate `_generated/api.d.ts` and push the schema, and commit `_generated` - it is checked into the repo so a fresh clone and CI type-check without a Convex login. `/ath` and the `drawdown`/`volatility` strategy rows cannot be written until the schema is pushed, which is why deploys should run `bun run build:deploy` (`convex deploy --cmd 'bun run build'`) so the push happens before the Next app ships.
 

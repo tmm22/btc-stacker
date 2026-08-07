@@ -528,8 +528,19 @@ http.route({
       });
     }
 
+    let limit: number | undefined;
+    try {
+      const body = await request.json();
+      if (body && isFiniteNumber(body.limit) && body.limit > 0) {
+        limit = Math.floor(body.limit);
+      }
+    } catch {
+      // No body sent; fall back to the default claim size.
+    }
+
     const jobs = await ctx.runMutation(internal.scheduledJobs.claimDue, {
       now: Date.now(),
+      limit,
     });
 
     return new Response(JSON.stringify({ jobs }), {
