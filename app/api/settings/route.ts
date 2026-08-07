@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { encrypt, decrypt } from "@/lib/crypto";
 import { createBitarooClient, BitarooApiError } from "@/lib/bitaroo";
+import { getConvexHttpActionsUrl } from "@/lib/convex-http";
 import { z } from "zod";
 
 async function upsertEncryptedKeysToConvex(params: {
   encryptedApiKey: string;
   encryptedApiSecret: string;
 }): Promise<void> {
-  const convexUrl = process.env.CONVEX_URL ?? process.env.NEXT_PUBLIC_CONVEX_URL;
+  const convexUrl = getConvexHttpActionsUrl();
   const cronSecret = process.env.CRON_SECRET;
 
   if (!convexUrl || !cronSecret) {

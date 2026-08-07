@@ -3,6 +3,19 @@
 Write your Convex functions here.
 See https://docs.convex.dev/functions for more.
 
+## HTTP actions in this deployment
+
+`http.ts` exposes the endpoints the Next.js server calls. They are served on the deployment's `.convex.site` domain (not `.convex.cloud`, which serves the client SDK), and every request must send `Authorization: Bearer <CRON_SECRET>` with a JSON body.
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/strategies/sync` | POST | Upsert strategies by type and their scheduled jobs |
+| `/purchases/list` | GET | List purchases, newest first (`?limit=`, default 50) |
+| `/purchases/record` | POST | Insert a purchase |
+| `/cron/record-execution` | POST | Patch a scheduled job's `nextRun`, optionally the strategy's `lastRun` and a purchase |
+
+Set the Next.js `CONVEX_URL` env var to the `.convex.site` URL. `lib/convex-http.ts` rewrites a `.convex.cloud` value to `.convex.site` as a fallback.
+
 A query function that takes two arguments looks like:
 
 ```ts
@@ -86,5 +99,5 @@ function handleButtonPress() {
 ```
 
 Use the Convex CLI to push your functions to a deployment. See everything
-the Convex CLI can do by running `npx convex -h` in your project root
-directory. To learn more, launch the docs with `npx convex docs`.
+the Convex CLI can do by running `bunx convex -h` in your project root
+directory. To learn more, launch the docs with `bunx convex docs`.

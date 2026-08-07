@@ -32,6 +32,8 @@ const OrderSchema = z.object({
 
 const OrdersResponseSchema = z.array(OrderSchema);
 
+const OrderLookupResponseSchema = z.union([OrderSchema, z.array(OrderSchema)]);
+
 const TradeSchema = z.object({
   tradeId: z.number(),
   orderId: z.union([z.number(), z.string()]).transform((val) => Number(val)),
@@ -57,6 +59,12 @@ export type BitarooOrderbook = z.infer<typeof OrderbookSchema>;
 export type BitarooOrder = z.infer<typeof OrderSchema>;
 export type BitarooTrade = z.infer<typeof TradeSchema>;
 export type CreateOrderResponse = z.infer<typeof CreateOrderResponseSchema>;
+
+export interface OrderFill {
+  btcFilled: number;
+  audSpent: number;
+  averagePrice: number;
+}
 
 export interface CreateOrderParams {
   orderType: "market" | "limit";
@@ -317,6 +325,14 @@ class BitarooClient {
     const askNum = parseFloat(ask);
     const amountNum = parseFloat(amountAUD);
 
+    if (!isFinite(askNum) || askNum <= 0) {
+      throw new BitarooApiError("Invalid market price data", undefined, false);
+    }
+
+    if (!isFinite(amountNum) || amountNum <= 0) {
+      throw new BitarooApiError("Invalid order amount", undefined, false);
+    }
+
     const priceWithSlippage = askNum * (1 + slippagePercent / 100);
     const btcAmount = amountNum / priceWithSlippage;
 
@@ -343,8 +359,61 @@ class BitarooClient {
     return this.request(endpoint, {}, OrdersResponseSchema);
   }
 
+  private async findOrder(
+    endpoint: string,
+    orderId: number
+  ): Promise<BitarooOrder | null> {
+    const data = await this.request(endpoint, {}, OrderLookupResponseSchema);
+    const orders = Array.isArray(data) ? data : [data];
+    return orders.find((o) => o.orderId === orderId) ?? null;
+  }
+
   async getOrder(orderId: number): Promise<BitarooOrder> {
-    return this.request(`/orders?orderId=${orderId}`, {}, OrderSchema);
+    const active = await this.findOrder(`/orders?orderId=${orderId}`, orderId);
+
+    if (active) {
+      return active;
+    }
+
+    const historical = await this.findOrder(
+      `/orders?orderId=${orderId}&historyOnly=true`,
+      orderId
+    );
+
+    if (!historical) {
+      throw new BitarooApiError("Order not found", undefined, false);
+    }
+
+    return historical;
+  }
+
+  async getOrderFill(orderId: number): Promise<OrderFill | null> {
+    const trades = await this.getTrades();
+
+    let btcFilled = 0;
+    let audSpent = 0;
+
+    for (const trade of trades) {
+      if (trade.orderId !== orderId) {
+        continue;
+      }
+
+      const amount = parseFloat(trade.amount);
+      const price = parseFloat(trade.price);
+
+      if (!isFinite(amount) || !isFinite(price) || amount <= 0 || price <= 0) {
+        continue;
+      }
+
+      btcFilled += amount;
+      audSpent += amount * price;
+    }
+
+    if (btcFilled <= 0) {
+      return null;
+    }
+
+    return { btcFilled, audSpent, averagePrice: audSpent / btcFilled };
   }
 
   async cancelOrder(orderId: number): Promise<{ success: boolean }> {

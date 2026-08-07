@@ -43,15 +43,17 @@ Required environment variables (see `env.example` for details):
 # Generate a 64-character hex key for encryption
 ENCRYPTION_KEY=$(openssl rand -hex 32)
 
-# Convex database URL (get from convex.dev)
-CONVEX_URL=https://your-project.convex.cloud
+# Convex HTTP actions URL (server-side) - note the .convex.site domain
+CONVEX_URL=https://your-project.convex.site
 
-# Convex database URL (client-side)
+# Convex database URL (client-side SDK) - .convex.cloud domain
 NEXT_PUBLIC_CONVEX_URL=https://your-project.convex.cloud
 
 # Secret for cron job authentication
 CRON_SECRET=$(openssl rand -hex 32)
 ```
+
+Convex HTTP actions (the routes in `convex/http.ts`) are served on the deployment's `.convex.site` domain, while the client SDK uses `.convex.cloud`. If `CONVEX_URL` is set to a `.convex.cloud` URL the app auto-rewrites it to `.convex.site` as a fallback.
 
 ### 4. Set Up Convex Database
 
@@ -131,7 +133,8 @@ Uses the Relative Strength Index to identify oversold conditions and increase pu
 │   │   │   ├── market/      # Market data & indicators
 │   │   │   ├── orders/      # Order management
 │   │   │   └── trades/      # Trade history
-│   │   ├── strategies/      # Strategy execution
+│   │   ├── strategies/      # Strategy execution & config sync
+│   │   ├── purchases/       # Purchase history & manual records
 │   │   ├── cron/            # Scheduled job handler
 │   │   ├── health/          # Health check endpoint
 │   │   └── settings/        # API key management
@@ -145,6 +148,7 @@ Uses the Relative Strength Index to identify oversold conditions and increase pu
 │   └── ...                  # Queries & mutations
 ├── lib/
 │   ├── bitaroo.ts           # Bitaroo API client
+│   ├── convex-http.ts       # Convex HTTP actions URL resolution
 │   ├── crypto.ts            # Encryption utilities
 │   ├── market-data.ts       # Price & indicator fetching
 │   ├── scheduler.ts         # Cron utilities
@@ -163,9 +167,23 @@ Uses the Relative Strength Index to identify oversold conditions and increase pu
 | `/api/bitaroo/market` | GET | Get price and indicators |
 | `/api/bitaroo/trades` | GET | Fetch trade history |
 | `/api/strategies/execute` | POST | Execute a strategy |
+| `/api/strategies/sync` | POST | Sync strategy configs to Convex |
+| `/api/purchases` | GET/POST | Purchase history / record a purchase |
 | `/api/cron` | GET | Scheduled job endpoint |
 | `/api/settings` | POST | Save/test API keys |
 | `/api/health` | GET | Health check endpoint |
+
+### Strategy Sync
+
+Saving strategies in the dashboard posts them to `/api/strategies/sync`, which derives a cron expression and next run time from each strategy's frequency and forwards them to Convex. Convex upserts the strategy and its scheduled job, so the daily cron has something to execute - strategies that are never synced are never run.
+
+### Purchases
+
+`/api/purchases` returns purchase history (`GET`, optional `?limit=`, newest first) and records a manual purchase (`POST` with `strategyType`, `amountAUD`, `price`, `btcReceived`, `orderId`, `status`). Both proxy to Convex and require the encrypted API key header.
+
+## Scheduling & Timezones
+
+Cron expressions are evaluated in the server's timezone, which is UTC on Vercel. A schedule of "9:00" therefore means 09:00 UTC (~19:00 AEST). The Vercel cron in `vercel.json` fires once daily at 09:00 UTC, so schedules finer than daily (for example hourly) execute on the next daily tick rather than at their own interval.
 
 ## Security
 
@@ -183,8 +201,8 @@ Uses the Relative Strength Index to identify oversold conditions and increase pu
 3. Add environment variables in Vercel dashboard:
    - `ENCRYPTION_KEY` - 64-character hex string (generate with `openssl rand -hex 32`)
    - `CRON_SECRET` - Secret for cron authentication (generate with `openssl rand -hex 32`)
-   - `CONVEX_URL` - Your Convex deployment URL (server-side)
-   - `NEXT_PUBLIC_CONVEX_URL` - Your Convex deployment URL (client-side)
+   - `CONVEX_URL` - Your Convex HTTP actions URL (server-side, `https://your-project.convex.site`)
+   - `NEXT_PUBLIC_CONVEX_URL` - Your Convex deployment URL (client-side, `https://your-project.convex.cloud`)
 4. Deploy
 
 The Vercel cron is pre-configured in `vercel.json` to run daily at 9 AM UTC:

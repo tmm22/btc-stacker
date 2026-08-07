@@ -46,3 +46,4 @@ convex/_generated/
 
 # verdent
 .verdent/
+.env*.local

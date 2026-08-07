@@ -113,6 +113,263 @@ describe("Bitaroo API Client", () => {
         global.fetch = originalFetch;
       }
     });
+
+    test("rejects when orderbook has no asks", async () => {
+      const client = createBitarooClient("test.key");
+
+      const originalFetch = global.fetch;
+      let postCalled = false;
+
+      global.fetch = mock((url: string, options?: RequestInit) => {
+        if (url.includes("/orderbook")) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                bids: [],
+                asks: [],
+              }),
+          } as Response);
+        }
+
+        if (options?.method === "POST") {
+          postCalled = true;
+        }
+
+        return Promise.resolve({
+          ok: false,
+          status: 404,
+          text: () => Promise.resolve("Not found"),
+        } as Response);
+      }) as unknown as typeof fetch;
+
+      try {
+        await expect(client.buyWithAUD("100", 1)).rejects.toThrow(
+          "Invalid market price data"
+        );
+        expect(postCalled).toBe(false);
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+
+    test("rejects on non-positive amount", async () => {
+      const client = createBitarooClient("test.key");
+
+      const originalFetch = global.fetch;
+      let postCalled = false;
+
+      global.fetch = mock((url: string, options?: RequestInit) => {
+        if (url.includes("/orderbook")) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                bids: [["100000", "1"]],
+                asks: [["100000", "1"]],
+              }),
+          } as Response);
+        }
+
+        if (options?.method === "POST") {
+          postCalled = true;
+        }
+
+        return Promise.resolve({
+          ok: false,
+          status: 404,
+          text: () => Promise.resolve("Not found"),
+        } as Response);
+      }) as unknown as typeof fetch;
+
+      try {
+        await expect(client.buyWithAUD("0", 1)).rejects.toThrow(
+          "Invalid order amount"
+        );
+        await expect(client.buyWithAUD("abc", 1)).rejects.toThrow(
+          "Invalid order amount"
+        );
+        expect(postCalled).toBe(false);
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+  });
+
+  describe("getOrder", () => {
+    const mockOrder = {
+      orderId: "12345",
+      orderType: "limit",
+      side: "buy",
+      price: "100000",
+      amount: "0.001",
+      filled: "0.001",
+      status: "closed",
+      createdAt: "2026-01-01T00:00:00Z",
+    };
+
+    test("handles array response", async () => {
+      const client = createBitarooClient("test.key");
+
+      const originalFetch = global.fetch;
+      global.fetch = mock(() =>
+        Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve([
+              { ...mockOrder, orderId: "99999" },
+              mockOrder,
+            ]),
+        } as Response)
+      ) as unknown as typeof fetch;
+
+      try {
+        const result = await client.getOrder(12345);
+
+        expect(result.orderId).toBe(12345);
+        expect(result.filled).toBe("0.001");
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+
+    test("handles single-object response", async () => {
+      const client = createBitarooClient("test.key");
+
+      const originalFetch = global.fetch;
+      global.fetch = mock(() =>
+        Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve(mockOrder),
+        } as Response)
+      ) as unknown as typeof fetch;
+
+      try {
+        const result = await client.getOrder(12345);
+
+        expect(result.orderId).toBe(12345);
+        expect(result.status).toBe("closed");
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+
+    test("throws when order is absent", async () => {
+      const client = createBitarooClient("test.key");
+
+      const originalFetch = global.fetch;
+      global.fetch = mock(() =>
+        Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve([]),
+        } as Response)
+      ) as unknown as typeof fetch;
+
+      try {
+        await expect(client.getOrder(12345)).rejects.toThrow("Order not found");
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+
+    test("falls back to order history when the order is no longer active", async () => {
+      const client = createBitarooClient("test.key");
+
+      const requested: string[] = [];
+      const originalFetch = global.fetch;
+      global.fetch = mock((url: string) => {
+        requested.push(url);
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve(url.includes("historyOnly=true") ? [mockOrder] : []),
+        } as Response);
+      }) as unknown as typeof fetch;
+
+      try {
+        const result = await client.getOrder(12345);
+
+        expect(result.orderId).toBe(12345);
+        expect(requested.length).toBe(2);
+        expect(requested[1]).toContain("historyOnly=true");
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+  });
+
+  describe("getOrderFill", () => {
+    const mockTrades = [
+      {
+        tradeId: 1,
+        orderId: "12345",
+        price: "100000",
+        amount: "0.0001",
+        fee: "0.01",
+        side: "buy",
+        timestamp: "2026-01-01T00:00:00Z",
+      },
+      {
+        tradeId: 2,
+        orderId: "12345",
+        price: "101000",
+        amount: "0.0001",
+        fee: "0.01",
+        side: "buy",
+        timestamp: "2026-01-01T00:00:01Z",
+      },
+      {
+        tradeId: 3,
+        orderId: "99999",
+        price: "200000",
+        amount: "0.5",
+        fee: "0.01",
+        side: "buy",
+        timestamp: "2026-01-01T00:00:02Z",
+      },
+    ];
+
+    test("aggregates the average execution price for the order", async () => {
+      const client = createBitarooClient("test.key");
+
+      const originalFetch = global.fetch;
+      global.fetch = mock(() =>
+        Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve(mockTrades),
+        } as Response)
+      ) as unknown as typeof fetch;
+
+      try {
+        const result = await client.getOrderFill(12345);
+
+        expect(result?.btcFilled).toBeCloseTo(0.0002, 10);
+        expect(result?.audSpent).toBeCloseTo(20.1, 10);
+        expect(result?.averagePrice).toBeCloseTo(100500, 6);
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+
+    test("returns null when the order has no trades", async () => {
+      const client = createBitarooClient("test.key");
+
+      const originalFetch = global.fetch;
+      global.fetch = mock(() =>
+        Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve([]),
+        } as Response)
+      ) as unknown as typeof fetch;
+
+      try {
+        const result = await client.getOrderFill(12345);
+
+        expect(result).toBeNull();
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
   });
 
   describe("testConnection", () => {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { PurchaseHistory } from "@/components/dashboard/purchase-history";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -18,8 +18,44 @@ interface Purchase {
 }
 
 export default function HistoryPage() {
-  const [purchases] = useState<Purchase[]>([]);
+  const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [filter, setFilter] = useState<string>("all");
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetchPurchases();
+  }, []);
+
+  const fetchPurchases = async () => {
+    const encryptedKey = localStorage.getItem("encryptedApiKey");
+    if (!encryptedKey) {
+      setMessage("Please configure your API key in Settings to view your purchase history");
+      return;
+    }
+
+    try {
+      const res = await fetch("/api/purchases?limit=200", {
+        headers: { "X-Encrypted-Api-Key": encryptedKey },
+      });
+
+      const rotated = res.headers.get("X-Encrypted-Api-Key-Rotated");
+      if (rotated) {
+        localStorage.setItem("encryptedApiKey", rotated);
+      }
+
+      if (!res.ok) {
+        const result = await res.json().catch(() => null);
+        throw new Error(result?.error || "Failed to load purchases");
+      }
+
+      const data = await res.json();
+      setPurchases(Array.isArray(data.purchases) ? data.purchases : []);
+      setMessage(null);
+    } catch (err) {
+      console.error("Failed to fetch purchases:", err);
+      setMessage(err instanceof Error ? err.message : "Failed to load purchase history");
+    }
+  };
 
   const filteredPurchases =
     filter === "all"
@@ -72,6 +108,12 @@ export default function HistoryPage() {
           Export CSV
         </Button>
       </div>
+
+      {message && (
+        <div className="rounded-lg bg-gray-900 border border-gray-800 p-4 text-gray-300">
+          {message}
+        </div>
+      )}
 
       <div className="grid gap-4 md:grid-cols-3">
         <Card>

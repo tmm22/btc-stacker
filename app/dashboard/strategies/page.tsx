@@ -1,7 +1,9 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { StrategyCard } from "@/components/dashboard/strategy-card";
+import { Button } from "@/components/ui/button";
+import { RefreshCw } from "lucide-react";
 
 type StrategyType = "dca" | "value_averaging" | "moving_average" | "rsi";
 
@@ -24,6 +26,8 @@ interface MarketData {
   ma200: number | null;
   rsi14: number | null;
 }
+
+const strategyTypes: StrategyType[] = ["dca", "value_averaging", "moving_average", "rsi"];
 
 const defaultConfigs: Record<StrategyType, StrategyConfig> = {
   dca: {
@@ -57,22 +61,111 @@ export default function StrategiesPage() {
   const [marketData, setMarketData] = useState<MarketData | null>(null);
   const [executing, setExecuting] = useState<StrategyType | null>(null);
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const hasEdited = useRef(false);
 
   useEffect(() => {
     const saved = localStorage.getItem("strategyConfigs");
+    let initial = defaultConfigs;
+
     if (saved) {
       try {
-        setConfigs(JSON.parse(saved));
+        const parsed = JSON.parse(saved) as Partial<Record<StrategyType, StrategyConfig>>;
+        initial = strategyTypes.reduce(
+          (acc, type) => {
+            const savedConfig = parsed?.[type];
+            const merged: StrategyConfig = { ...defaultConfigs[type], ...savedConfig };
+            if (merged.rsiThresholds) {
+              merged.rsiThresholds = {
+                ...(defaultConfigs[type].rsiThresholds ?? defaultConfigs.rsi.rsiThresholds!),
+                ...savedConfig?.rsiThresholds,
+              };
+            }
+            acc[type] = merged;
+            return acc;
+          },
+          {} as Record<StrategyType, StrategyConfig>
+        );
+        setConfigs(initial);
       } catch {
         // Use defaults
       }
     }
 
+    if (saved && !localStorage.getItem("strategiesSyncedAt")) {
+      syncStrategies(initial);
+    }
+
     fetchMarketData();
   }, []);
 
+  const syncStrategies = async (
+    next: Record<StrategyType, StrategyConfig>,
+    announceSuccess = false
+  ) => {
+    const encryptedKey = localStorage.getItem("encryptedApiKey");
+    if (!encryptedKey) {
+      setMessage({
+        type: "error",
+        text: "Strategies are saved on this device only. Configure your API key in Settings so they can be scheduled and executed automatically.",
+      });
+      return;
+    }
+
+    setIsSyncing(true);
+
+    try {
+      const res = await fetch("/api/strategies/sync", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Encrypted-Api-Key": encryptedKey,
+        },
+        body: JSON.stringify({
+          strategies: strategyTypes.map((type) => {
+            const config = next[type] ?? defaultConfigs[type];
+            return { type, enabled: config.enabled, config };
+          }),
+        }),
+      });
+
+      const rotated = res.headers.get("X-Encrypted-Api-Key-Rotated");
+      if (rotated) {
+        localStorage.setItem("encryptedApiKey", rotated);
+      }
+
+      if (!res.ok) {
+        const result = await res.json().catch(() => null);
+        throw new Error(result?.error || "Failed to sync strategies");
+      }
+
+      localStorage.setItem("strategiesSyncedAt", String(Date.now()));
+
+      if (announceSuccess) {
+        setMessage({ type: "success", text: "Strategies synced and scheduled" });
+      }
+    } catch (err) {
+      setMessage({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to sync strategies",
+      });
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
   useEffect(() => {
+    if (!hasEdited.current) {
+      return;
+    }
+
     localStorage.setItem("strategyConfigs", JSON.stringify(configs));
+
+    const timer = setTimeout(() => {
+      syncStrategies(configs);
+    }, 800);
+
+    return () => clearTimeout(timer);
   }, [configs]);
 
   const fetchMarketData = async () => {
@@ -88,6 +181,7 @@ export default function StrategiesPage() {
   };
 
   const handleConfigChange = (type: StrategyType, config: StrategyConfig) => {
+    hasEdited.current = true;
     setConfigs((prev) => ({
       ...prev,
       [type]: config,
@@ -150,15 +244,23 @@ export default function StrategiesPage() {
     }
   };
 
-  const strategyTypes: StrategyType[] = ["dca", "value_averaging", "moving_average", "rsi"];
-
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-3xl font-bold text-white">Accumulation Strategies</h1>
-        <p className="text-gray-400">
-          Configure and execute proven Bitcoin buying strategies
-        </p>
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-3xl font-bold text-white">Accumulation Strategies</h1>
+          <p className="text-gray-400">
+            Configure and execute proven Bitcoin buying strategies
+          </p>
+        </div>
+        <Button
+          onClick={() => syncStrategies(configs, true)}
+          variant="outline"
+          disabled={isSyncing}
+        >
+          <RefreshCw className="h-4 w-4 mr-2" />
+          {isSyncing ? "Syncing..." : "Sync Schedule"}
+        </Button>
       </div>
 
       {message && (

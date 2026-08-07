@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createBitarooClient, BitarooApiError } from "@/lib/bitaroo";
 import { decryptApiKeyHeader } from "@/lib/crypto";
+import { getConvexHttpActionsUrl } from "@/lib/convex-http";
+import { reconcileOrder } from "@/lib/order-reconciliation";
 import { fetchMarketData, MarketDataError } from "@/lib/market-data";
 import {
   executeStrategy,
@@ -10,6 +12,17 @@ import {
 import { z } from "zod";
 
 const DEFAULT_SLIPPAGE_PERCENT = 1;
+
+type PurchaseStatus = "pending" | "filled" | "partial" | "cancelled" | "failed";
+
+interface RecordPurchasePayload {
+  strategyType: string;
+  amountAUD: number;
+  price: number;
+  btcReceived: number;
+  orderId: string;
+  status: PurchaseStatus;
+}
 
 const executeStrategySchema = z.object({
   strategyType: z.enum(["dca", "value_averaging", "moving_average", "rsi"]),
@@ -55,6 +68,29 @@ function logApiError(context: string, error: unknown): void {
     return;
   }
   console.error(context, "Unknown error");
+}
+
+async function recordPurchase(payload: RecordPurchasePayload): Promise<void> {
+  const convexUrl = getConvexHttpActionsUrl();
+  const cronSecret = process.env.CRON_SECRET;
+
+  if (!convexUrl || !cronSecret) {
+    console.error("CONVEX_URL or CRON_SECRET environment variable is not configured");
+    return;
+  }
+
+  const response = await fetch(`${convexUrl}/purchases/record`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${cronSecret}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    console.error("Failed to record purchase to Convex:", response.status);
+  }
 }
 
 export async function POST(request: NextRequest) {
@@ -139,14 +175,51 @@ export async function POST(request: NextRequest) {
       marketData.price * (1 + DEFAULT_SLIPPAGE_PERCENT / 100);
     const estimatedBTC = result.amountAUD / priceWithSlippage;
 
+    let amountAUD = result.amountAUD;
+    let price = priceWithSlippage;
+    let btcReceived = estimatedBTC;
+    let status: PurchaseStatus = "pending";
+
+    try {
+      const reconciled = await reconcileOrder(client, order.orderId);
+      status = reconciled.status;
+
+      if (reconciled.btcReceived > 0) {
+        amountAUD = reconciled.amountAUD;
+        price = reconciled.price;
+        btcReceived = reconciled.btcReceived;
+      } else if (status === "cancelled") {
+        amountAUD = 0;
+        btcReceived = 0;
+      }
+    } catch (error) {
+      logApiError("Order lookup error:", error);
+    }
+
+    try {
+      await recordPurchase({
+        strategyType: validatedData.strategyType,
+        amountAUD,
+        price,
+        btcReceived,
+        orderId: String(order.orderId),
+        status,
+      });
+    } catch (error) {
+      logApiError("Purchase record error:", error);
+    }
+
     const response = NextResponse.json({
       success: true,
       executed: true,
       result,
       order: {
         orderId: order.orderId,
-        amountAUD: result.amountAUD,
+        amountAUD,
         estimatedBTC,
+        price,
+        btcReceived,
+        status,
       },
     });
     if (rotatedCiphertext) {

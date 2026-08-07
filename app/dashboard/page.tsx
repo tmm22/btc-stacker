@@ -18,20 +18,50 @@ interface Balances {
   btc: { available: number; total: number };
 }
 
+interface Purchase {
+  id: string;
+  strategyType: string;
+  amountAUD: number;
+  price: number;
+  btcReceived: number;
+  status: "pending" | "filled" | "partial" | "cancelled" | "failed";
+  createdAt: number;
+}
+
+function toNumber(value: unknown, fallback = 0): number {
+  const parsed = parseFloat(String(value));
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+async function authFetch(
+  url: string,
+  init: RequestInit = {}
+): Promise<Response | null> {
+  const encryptedKey = localStorage.getItem("encryptedApiKey");
+  if (!encryptedKey) {
+    return null;
+  }
+
+  const res = await fetch(url, {
+    ...init,
+    headers: { ...init.headers, "X-Encrypted-Api-Key": encryptedKey },
+  });
+
+  const rotated = res.headers.get("X-Encrypted-Api-Key-Rotated");
+  if (rotated) {
+    localStorage.setItem("encryptedApiKey", rotated);
+  }
+
+  return res;
+}
+
 export default function DashboardPage() {
   const [marketData, setMarketData] = useState<MarketData | null>(null);
-  const [balances] = useState<Balances | null>(null);
+  const [balances, setBalances] = useState<Balances | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [purchases, setPurchases] = useState<Array<{
-    id: string;
-    strategyType: string;
-    amountAUD: number;
-    price: number;
-    btcReceived: number;
-    status: "pending" | "filled" | "partial" | "cancelled" | "failed";
-    createdAt: number;
-  }>>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [purchases, setPurchases] = useState<Purchase[]>([]);
 
   useEffect(() => {
     fetchData();
@@ -39,18 +69,65 @@ export default function DashboardPage() {
 
   const fetchData = async () => {
     setIsLoading(true);
+    const failures: string[] = [];
+    let purchaseNotice: string | null = null;
+
     try {
       const marketRes = await fetch("/api/bitaroo/market");
       if (marketRes.ok) {
         const data = await marketRes.json();
         setMarketData(data);
+      } else {
+        failures.push("market data");
       }
     } catch (err) {
-      console.error("Failed to fetch data:", err);
-      setError("Failed to load market data");
-    } finally {
-      setIsLoading(false);
+      console.error("Failed to fetch market data:", err);
+      failures.push("market data");
     }
+
+    try {
+      const balanceRes = await authFetch("/api/bitaroo/balance");
+      if (balanceRes?.ok) {
+        const data = await balanceRes.json();
+        setBalances({
+          aud: {
+            available: toNumber(data.aud?.available),
+            total: toNumber(data.aud?.total),
+          },
+          btc: {
+            available: toNumber(data.btc?.available),
+            total: toNumber(data.btc?.total),
+          },
+        });
+      } else if (balanceRes) {
+        failures.push("balances");
+      }
+    } catch (err) {
+      console.error("Failed to fetch balances:", err);
+      failures.push("balances");
+    }
+
+    try {
+      const purchasesRes = await authFetch("/api/purchases");
+      if (purchasesRes?.ok) {
+        const data = await purchasesRes.json();
+        setPurchases(Array.isArray(data.purchases) ? data.purchases : []);
+      } else if (purchasesRes?.status === 404) {
+        const result = await purchasesRes.json().catch(() => null);
+        setPurchases([]);
+        purchaseNotice =
+          result?.error || "No purchase history yet. Save your API key in Settings first.";
+      } else if (purchasesRes) {
+        failures.push("purchase history");
+      }
+    } catch (err) {
+      console.error("Failed to fetch purchases:", err);
+      failures.push("purchase history");
+    }
+
+    setError(failures.length > 0 ? `Failed to load ${failures.join(", ")}` : null);
+    setNotice(purchaseNotice);
+    setIsLoading(false);
   };
 
   const handleQuickBuy = async (amountAUD: number) => {
@@ -61,38 +138,71 @@ export default function DashboardPage() {
     }
 
     try {
-      const res = await fetch("/api/bitaroo/orders", {
+      const res = await authFetch("/api/bitaroo/orders", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Encrypted-Api-Key": encryptedKey,
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ amountAUD }),
       });
 
-      const rotated = res.headers.get("X-Encrypted-Api-Key-Rotated");
-      if (rotated) {
-        localStorage.setItem("encryptedApiKey", rotated);
-      }
-
-      if (!res.ok) {
+      if (!res || !res.ok) {
         throw new Error("Order failed");
       }
 
       const result = await res.json();
 
-      const newPurchase = {
+      const price = typeof result.price === "number" ? result.price : marketData?.price || 0;
+      const btcReceived =
+        typeof result.btcReceived === "number"
+          ? result.btcReceived
+          : amountAUD / (marketData?.price || 1);
+      const status: Purchase["status"] = result.status ?? "pending";
+      const spentAUD =
+        typeof result.price === "number" && typeof result.btcReceived === "number"
+          ? result.price * result.btcReceived
+          : amountAUD;
+
+      const newPurchase: Purchase = {
         id: result.orderId.toString(),
         strategyType: "manual",
-        amountAUD,
-        price: marketData?.price || 0,
-        btcReceived: amountAUD / (marketData?.price || 1),
-        status: "filled" as const,
+        amountAUD: spentAUD,
+        price,
+        btcReceived,
+        status,
         createdAt: Date.now(),
       };
 
       setPurchases((prev) => [newPurchase, ...prev]);
-      fetchData();
+
+      let recordFailed = false;
+
+      try {
+        const recordRes = await authFetch("/api/purchases", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            strategyType: "manual",
+            amountAUD: spentAUD,
+            price,
+            btcReceived,
+            orderId: result.orderId.toString(),
+            status,
+          }),
+        });
+
+        if (recordRes && !recordRes.ok) {
+          console.error("Failed to record purchase:", recordRes.status);
+          recordFailed = true;
+        }
+      } catch (err) {
+        console.error("Failed to record purchase:", err);
+        recordFailed = true;
+      }
+
+      await fetchData();
+
+      if (recordFailed) {
+        setError("Order placed, but saving it to purchase history failed");
+      }
     } catch (err) {
       console.error("Buy failed:", err);
       setError("Failed to place order");
@@ -120,11 +230,19 @@ export default function DashboardPage() {
         </div>
       )}
 
+      {notice && (
+        <div className="rounded-lg bg-gray-900 border border-gray-800 p-4 text-gray-300">
+          {notice}
+        </div>
+      )}
+
       <StatsGrid
         audBalance={balances?.aud.available || 0}
         btcBalance={balances?.btc.total || 0}
         btcPrice={marketData?.price || 0}
-        totalInvested={purchases.reduce((sum, p) => sum + p.amountAUD, 0)}
+        totalInvested={purchases
+          .filter((p) => p.status === "filled")
+          .reduce((sum, p) => sum + p.amountAUD, 0)}
       />
 
       <div className="grid gap-6 lg:grid-cols-3">

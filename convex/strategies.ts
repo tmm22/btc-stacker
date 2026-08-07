@@ -25,6 +25,25 @@ export const getInternal = internalQuery({
   },
 });
 
+export const getByUserAndType = internalQuery({
+  args: {
+    userId: v.id("users"),
+    type: v.union(
+      v.literal("dca"),
+      v.literal("value_averaging"),
+      v.literal("moving_average"),
+      v.literal("rsi")
+    ),
+  },
+  handler: async (ctx, args) => {
+    const strategies = await ctx.db
+      .query("strategies")
+      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .collect();
+    return strategies.find((strategy) => strategy.type === args.type) || null;
+  },
+});
+
 export const create = internalMutation({
   args: {
     userId: v.id("users"),

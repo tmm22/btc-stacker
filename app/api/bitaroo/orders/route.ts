@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createBitarooClient, BitarooApiError } from "@/lib/bitaroo";
 import { decryptApiKeyHeader } from "@/lib/crypto";
+import { reconcileOrder } from "@/lib/order-reconciliation";
 import { z } from "zod";
 
 const createOrderSchema = z.object({
@@ -85,11 +86,33 @@ export async function POST(request: NextRequest) {
       validatedData.slippagePercent
     );
 
-    const response = NextResponse.json({
+    const payload: {
+      success: true;
+      orderId: number;
+      amountAUD: string;
+      price?: number;
+      btcReceived?: number;
+      status?: "filled" | "partial" | "cancelled" | "pending";
+    } = {
       success: true,
       orderId: result.orderId,
       amountAUD: validatedData.amountAUD,
-    });
+    };
+
+    try {
+      const reconciled = await reconcileOrder(client, result.orderId);
+
+      payload.status = reconciled.status;
+
+      if (reconciled.status !== "pending") {
+        payload.price = reconciled.price;
+        payload.btcReceived = reconciled.btcReceived;
+      }
+    } catch (error) {
+      logApiError("Order lookup error:", error);
+    }
+
+    const response = NextResponse.json(payload);
     if (rotatedCiphertext) {
       response.headers.set("X-Encrypted-Api-Key-Rotated", rotatedCiphertext);
     }

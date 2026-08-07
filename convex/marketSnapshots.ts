@@ -1,7 +1,7 @@
-import { mutation, query } from "./_generated/server";
+import { internalMutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
 
-export const getLatest = query({
+export const getLatest = internalQuery({
   args: {},
   handler: async (ctx) => {
     const snapshots = await ctx.db
@@ -13,7 +13,7 @@ export const getLatest = query({
   },
 });
 
-export const getHistory = query({
+export const getHistory = internalQuery({
   args: { days: v.number() },
   handler: async (ctx, args) => {
     const cutoff = Date.now() - args.days * 24 * 60 * 60 * 1000;
@@ -26,7 +26,7 @@ export const getHistory = query({
   },
 });
 
-export const create = mutation({
+export const create = internalMutation({
   args: {
     price: v.number(),
     ma200: v.optional(v.number()),

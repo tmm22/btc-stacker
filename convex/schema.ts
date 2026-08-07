@@ -61,7 +61,9 @@ export default defineSchema({
     enabled: v.boolean(),
     nextRun: v.number(),
     lastRun: v.optional(v.number()),
-  }).index("by_user", ["userId"]),
+  })
+    .index("by_user", ["userId"])
+    .index("by_strategy", ["strategyId"]),
 
   marketSnapshots: defineTable({
     price: v.number(),

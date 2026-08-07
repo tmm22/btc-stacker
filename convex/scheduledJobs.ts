@@ -28,6 +28,16 @@ export const listDue = internalQuery({
   },
 });
 
+export const getByStrategy = internalQuery({
+  args: { strategyId: v.id("strategies") },
+  handler: async (ctx, args) => {
+    return await ctx.db
+      .query("scheduledJobs")
+      .withIndex("by_strategy", (q) => q.eq("strategyId", args.strategyId))
+      .first();
+  },
+});
+
 export const create = internalMutation({
   args: {
     userId: v.id("users"),
