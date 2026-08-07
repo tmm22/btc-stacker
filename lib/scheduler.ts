@@ -1,12 +1,15 @@
 import { CronExpressionParser } from "cron-parser";
 
-export function parseCronExpression(expression: string): Date {
-  const interval = CronExpressionParser.parse(expression);
+export function parseCronExpression(expression: string, from?: number): Date {
+  const interval = CronExpressionParser.parse(
+    expression,
+    from === undefined ? undefined : { currentDate: new Date(from) }
+  );
   return interval.next().toDate();
 }
 
-export function getNextRunTime(cronExpression: string): number {
-  return parseCronExpression(cronExpression).getTime();
+export function getNextRunTime(cronExpression: string, from?: number): number {
+  return parseCronExpression(cronExpression, from).getTime();
 }
 
 export function isJobDue(nextRun: number): boolean {

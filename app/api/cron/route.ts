@@ -5,13 +5,13 @@ import { reconcileOrder } from "@/lib/order-reconciliation";
 import { rotateCiphertextIfNeeded } from "@/lib/crypto";
 import { fetchMarketDataWithAth } from "@/lib/ath";
 import { executeStrategy, StrategyType, StrategyConfig } from "@/lib/strategies";
-import { getNextRunTime } from "@/lib/scheduler";
 
 const DEFAULT_SLIPPAGE_PERCENT = 1;
 
 export const maxDuration = 60;
 
 interface DueJob {
+  attemptKey: string;
   job: {
     _id: string;
     userId: string;
@@ -52,10 +52,8 @@ interface ExecutionResult {
 }
 
 interface RecordExecutionPayload {
-  jobId: string;
+  attemptKey: string;
   strategyId?: string;
-  userId?: string;
-  nextRun: number;
   purchase?: {
     userId: string;
     strategyId: string;
@@ -68,15 +66,16 @@ interface RecordExecutionPayload {
   };
 }
 
-async function fetchDueJobs(convexUrl: string, cronSecret: string): Promise<DueJob[]> {
-  const response = await fetch(`${convexUrl}/cron/due-jobs`, {
+async function claimDueJobs(convexUrl: string, cronSecret: string): Promise<DueJob[]> {
+  const response = await fetch(`${convexUrl}/cron/claim-due`, {
+    method: "POST",
     headers: {
       Authorization: `Bearer ${cronSecret}`,
     },
   });
 
   if (!response.ok) {
-    throw new Error(`Failed to fetch due jobs: ${response.status}`);
+    throw new Error(`Failed to claim due jobs: ${response.status}`);
   }
 
   const data = await response.json();
@@ -263,7 +262,7 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const dueJobs = await fetchDueJobs(convexUrl, cronSecret);
+    const dueJobs = await claimDueJobs(convexUrl, cronSecret);
 
     if (dueJobs.length === 0) {
       return NextResponse.json({
@@ -294,19 +293,12 @@ export async function GET(request: NextRequest) {
       const result = await executeJob(dueJob, fullApiKey);
       results.push(result);
 
-      const nextRun = getNextRunTime(dueJob.job.cronExpression);
-
       const payload: RecordExecutionPayload = {
-        jobId: dueJob.job._id,
-        nextRun,
+        attemptKey: dueJob.attemptKey,
       };
 
       if (dueJob.strategy) {
         payload.strategyId = dueJob.job.strategyId;
-      }
-
-      if (dueJob.user) {
-        payload.userId = dueJob.job.userId;
       }
 
       if (dueJob.strategy && dueJob.user && result.executed && result.orderId !== undefined) {

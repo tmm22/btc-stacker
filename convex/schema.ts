@@ -65,10 +65,11 @@ export default defineSchema({
       v.literal("cancelled"),
       v.literal("failed")
     ),
+    attemptKey: v.optional(v.string()),
     createdAt: v.number(),
   })
-    .index("by_user", ["userId"])
-    .index("by_user_and_date", ["userId", "createdAt"]),
+    .index("by_user_and_date", ["userId", "createdAt"])
+    .index("by_attempt_key", ["attemptKey"]),
 
   scheduledJobs: defineTable({
     userId: v.id("users"),
@@ -77,9 +78,11 @@ export default defineSchema({
     enabled: v.boolean(),
     nextRun: v.number(),
     lastRun: v.optional(v.number()),
+    lastAttemptKey: v.optional(v.string()),
   })
     .index("by_user", ["userId"])
-    .index("by_strategy", ["strategyId"]),
+    .index("by_strategy", ["strategyId"])
+    .index("by_enabled_and_nextRun", ["enabled", "nextRun"]),
 
   athState: defineTable({
     athAUD: v.number(),

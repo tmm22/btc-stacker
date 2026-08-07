@@ -508,8 +508,8 @@ http.route({
 });
 
 http.route({
-  path: "/cron/due-jobs",
-  method: "GET",
+  path: "/cron/claim-due",
+  method: "POST",
   handler: httpAction(async (ctx, request) => {
     const authHeader = request.headers.get("Authorization");
     const cronSecret = process.env.CRON_SECRET;
@@ -528,26 +528,11 @@ http.route({
       });
     }
 
-    const now = Date.now();
-    const jobs = await ctx.runQuery(internal.scheduledJobs.listDue, { now });
+    const jobs = await ctx.runMutation(internal.scheduledJobs.claimDue, {
+      now: Date.now(),
+    });
 
-    const jobsWithDetails = await Promise.all(
-      jobs.map(async (job) => {
-        const user = await ctx.runQuery(internal.users.getInternal, { id: job.userId });
-        const strategy = await ctx.runQuery(internal.strategies.getInternal, { id: job.strategyId });
-        return {
-          job,
-          user: user ? {
-            _id: user._id,
-            encryptedApiKey: user.encryptedApiKey,
-            encryptedApiSecret: user.encryptedApiSecret,
-          } : null,
-          strategy,
-        };
-      })
-    );
-
-    return new Response(JSON.stringify({ jobs: jobsWithDetails }), {
+    return new Response(JSON.stringify({ jobs }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });
@@ -576,9 +561,9 @@ http.route({
     }
 
     const body = await request.json();
-    const { jobId, strategyId, purchase, nextRun } = body ?? {};
+    const { strategyId, purchase, attemptKey } = body ?? {};
 
-    if (typeof jobId !== "string" || jobId.length === 0 || !isFiniteNumber(nextRun)) {
+    if (typeof attemptKey !== "string" || attemptKey.length === 0) {
       return new Response(JSON.stringify({ error: "Invalid request" }), {
         status: 400,
         headers: { "Content-Type": "application/json" },
@@ -605,22 +590,17 @@ http.route({
       }
     }
 
-    const now = Date.now();
-
     if (purchaseInput) {
-      await ctx.runMutation(internal.purchases.createInternal, purchaseInput);
+      await ctx.runMutation(internal.purchases.create, {
+        ...purchaseInput,
+        attemptKey,
+      });
     }
-
-    await ctx.runMutation(internal.scheduledJobs.updateInternal, {
-      id: jobId as Id<"scheduledJobs">,
-      lastRun: now,
-      nextRun,
-    });
 
     if (strategyId) {
       await ctx.runMutation(internal.strategies.updateLastRunInternal, {
         id: strategyId as Id<"strategies">,
-        lastRun: now,
+        lastRun: Date.now(),
       });
     }
 

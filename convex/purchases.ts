@@ -19,11 +19,11 @@ export const list = internalQuery({
 export const getStats = internalQuery({
   args: { userId: v.id("users") },
   handler: async (ctx, args) => {
-    const purchases = await ctx.db
+    const all = await ctx.db
       .query("purchases")
-      .withIndex("by_user", (q) => q.eq("userId", args.userId))
-      .filter((q) => q.eq(q.field("status"), "filled"))
+      .withIndex("by_user_and_date", (q) => q.eq("userId", args.userId))
       .collect();
+    const purchases = all.filter((p) => p.status === "filled");
 
     const totalBTC = purchases.reduce((sum, p) => sum + p.btcReceived, 0);
     const totalAUD = purchases.reduce((sum, p) => sum + p.amountAUD, 0);
@@ -54,8 +54,22 @@ export const create = internalMutation({
       v.literal("cancelled"),
       v.literal("failed")
     ),
+    attemptKey: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const attemptKey = args.attemptKey;
+
+    if (attemptKey !== undefined) {
+      const existing = await ctx.db
+        .query("purchases")
+        .withIndex("by_attempt_key", (q) => q.eq("attemptKey", attemptKey))
+        .first();
+
+      if (existing) {
+        return existing._id;
+      }
+    }
+
     return await ctx.db.insert("purchases", {
       ...args,
       createdAt: Date.now(),
@@ -81,30 +95,5 @@ export const updateStatus = internalMutation({
       Object.entries(updates).filter(([, value]) => value !== undefined)
     );
     await ctx.db.patch(id, filteredUpdates);
-  },
-});
-
-export const createInternal = internalMutation({
-  args: {
-    userId: v.id("users"),
-    strategyId: v.optional(v.id("strategies")),
-    strategyType: v.string(),
-    amountAUD: v.number(),
-    price: v.number(),
-    btcReceived: v.number(),
-    orderId: v.string(),
-    status: v.union(
-      v.literal("pending"),
-      v.literal("filled"),
-      v.literal("partial"),
-      v.literal("cancelled"),
-      v.literal("failed")
-    ),
-  },
-  handler: async (ctx, args) => {
-    return await ctx.db.insert("purchases", {
-      ...args,
-      createdAt: Date.now(),
-    });
   },
 });

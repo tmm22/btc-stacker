@@ -189,6 +189,8 @@ Be aware of the tradeoff: in backtesting this was the most complementary signal 
 │   ├── dashboard/           # Dashboard components
 │   └── ui/                  # Base UI components
 ├── convex/                  # Database schema & functions
+│   ├── crons.ts             # Convex cron schedule (owns all scheduling)
+│   ├── cronTrigger.ts       # Internal action the cron invokes
 │   ├── http.ts              # HTTP router for cron integration
 │   └── ...                  # Queries & mutations
 ├── lib/
@@ -214,13 +216,13 @@ Be aware of the tradeoff: in backtesting this was the most complementary signal 
 | `/api/strategies/execute` | POST | Execute a strategy |
 | `/api/strategies/sync` | POST | Sync strategy configs to Convex |
 | `/api/purchases` | GET/POST | Purchase history / record a purchase |
-| `/api/cron` | GET | Scheduled job endpoint |
+| `/api/cron` | GET | Strategy executor, invoked hourly by the Convex cron |
 | `/api/settings` | POST | Save/test API keys |
 | `/api/health` | GET | Health check endpoint |
 
 ### Strategy Sync
 
-Saving strategies in the dashboard posts them to `/api/strategies/sync`, which derives a cron expression and next run time from each strategy's frequency and forwards them to Convex. Convex upserts the strategy and its scheduled job, so the daily cron has something to execute - strategies that are never synced are never run.
+Saving strategies in the dashboard posts them to `/api/strategies/sync`, which derives a cron expression and next run time from each strategy's frequency and forwards them to Convex. Convex upserts the strategy and its scheduled job, so the hourly Convex cron has something to execute - strategies that are never synced are never run.
 
 ### Purchases
 
@@ -228,7 +230,21 @@ Saving strategies in the dashboard posts them to `/api/strategies/sync`, which d
 
 ## Scheduling & Timezones
 
-Cron expressions are evaluated in the server's timezone, which is UTC on Vercel. A schedule of "9:00" therefore means 09:00 UTC (~19:00 AEST). The Vercel cron in `vercel.json` fires once daily at 09:00 UTC, so schedules finer than daily (for example hourly) execute on the next daily tick rather than at their own interval.
+Scheduling is owned by **Convex crons** (`convex/crons.ts`), not Vercel. A single hourly cron at minute 17 UTC calls `internal.cronTrigger.run`, which invokes `/api/cron` on the deployed app. Minute 17 rather than minute 0 follows Convex's guidance to avoid top-of-hour peak load, and `crons.hourly` is used rather than `crons.interval` because interval crons also fire on every deployment - which would place real orders on deploy.
+
+Because the tick is hourly, each strategy's own cron expression is honoured to within an hour of its configured time. Cron expressions are evaluated in UTC, so a schedule of "9:00" means 09:00 UTC (~19:00 AEST).
+
+There must only ever be **one** scheduler. `vercel.json` deliberately contains no `crons` block: running a Vercel cron alongside the Convex cron would trigger execution twice. Vercel's Hobby plan also caps crons at one run per day with ±59 minutes of jitter, which is why scheduling moved to Convex.
+
+### Exactly-once execution
+
+Placing an order is not idempotent - the Bitaroo API accepts no client order ID or idempotency key, so a duplicate request is a duplicate buy. Execution therefore uses a **claim-before-side-effect** pattern:
+
+1. `POST /cron/claim-due` runs `internal.scheduledJobs.claimDue`, a Convex **mutation**. Convex mutations are transactional and exactly-once, so within one transaction it selects due jobs, advances each job's `nextRun`, and stamps a deterministic `attemptKey` of `<jobId>:<previous nextRun>`.
+2. Only then does the executor place orders. Because `nextRun` was already advanced, a concurrent or repeated run sees nothing due and cannot re-place the order.
+3. `POST /cron/record-execution` writes the purchase keyed by `attemptKey`; a repeated call with the same key is a no-op.
+
+This yields **at-most-once** execution: if the executor crashes after the exchange accepts an order but before it is recorded, the result is a missing history row rather than a duplicate purchase. Reconcile those from the exchange rather than by re-running the job. For the same reason, order placement is deliberately **not** wrapped in a retrier - retrying a non-idempotent buy is precisely how double-spends happen.
 
 ## Security
 
@@ -255,18 +271,14 @@ Cron expressions are evaluated in the server's timezone, which is UTC on Vercel.
 
 `build:deploy` runs `convex deploy --cmd 'bun run build'`, which pushes the Convex schema and functions **before** building the Next app. That ordering is load-bearing: the `athState` table and the `drawdown`/`volatility` strategy types must exist in the deployment before the app writes them, otherwise `/api/strategies/sync` reports those strategies as failed until the schema is pushed (the other strategies still sync - each entry is applied independently).
 
-The Vercel cron is pre-configured in `vercel.json` to run daily at 9 AM UTC:
+7. Set the Convex deployment's own environment variables (these live in Convex, not Vercel):
 
-```json
-{
-  "crons": [
-    {
-      "path": "/api/cron",
-      "schedule": "0 9 * * *"
-    }
-  ]
-}
+```bash
+bunx convex env set --prod CRON_SECRET <same value as the Vercel CRON_SECRET>
+bunx convex env set --prod APP_URL https://your-app.vercel.app
 ```
+
+`CRON_SECRET` authenticates the Convex HTTP actions, and `APP_URL` is the deployed app the Convex cron calls each hour. If either is missing the cron logs an error and executes nothing - it fails closed rather than placing orders. There is no Vercel cron to configure; scheduling lives in `convex/crons.ts` (see [Scheduling & Timezones](#scheduling--timezones)).
 
 Use `/api/health` for uptime monitoring.
 

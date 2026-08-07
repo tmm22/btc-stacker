@@ -9,6 +9,8 @@
  */
 
 import type * as athState from "../athState.js";
+import type * as cronTrigger from "../cronTrigger.js";
+import type * as crons from "../crons.js";
 import type * as http from "../http.js";
 import type * as marketSnapshots from "../marketSnapshots.js";
 import type * as purchases from "../purchases.js";
@@ -24,6 +26,8 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   athState: typeof athState;
+  cronTrigger: typeof cronTrigger;
+  crons: typeof crons;
   http: typeof http;
   marketSnapshots: typeof marketSnapshots;
   purchases: typeof purchases;
