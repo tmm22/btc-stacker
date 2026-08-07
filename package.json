@@ -5,8 +5,10 @@
   "scripts": {
     "dev": "next dev --turbopack",
     "build": "next build",
+    "build:deploy": "convex deploy --cmd 'bun run build'",
     "start": "next start",
     "lint": "eslint",
+    "convex:codegen": "convex codegen",
     "test": "bun test",
     "test:watch": "bun test --watch"
   },

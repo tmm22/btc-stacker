@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { fetchMarketData, MarketDataError } from "@/lib/market-data";
+import { MarketDataError } from "@/lib/market-data";
+import { fetchMarketDataWithAth } from "@/lib/ath";
 import { createBitarooClient, BitarooApiError } from "@/lib/bitaroo";
 import { decryptApiKeyHeader } from "@/lib/crypto";
 
@@ -23,7 +24,7 @@ export async function GET(request: NextRequest) {
       rotatedCiphertext = decrypted.rotatedCiphertext;
     }
 
-    const marketData = await fetchMarketData(apiKey);
+    const marketData = await fetchMarketDataWithAth(apiKey, { readOnly: true });
 
     let orderbook = null;
     if (apiKey) {
@@ -42,6 +43,9 @@ export async function GET(request: NextRequest) {
       price: marketData.price,
       ma200: marketData.ma200,
       rsi14: marketData.rsi14,
+      vol30: marketData.vol30,
+      athAUD: marketData.athAUD,
+      drawdownPercent: marketData.drawdownPercent,
       timestamp: marketData.timestamp,
       orderbook,
     });

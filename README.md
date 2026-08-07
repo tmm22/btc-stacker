@@ -4,11 +4,13 @@ Automated Bitcoin accumulation app for Bitaroo Exchange using proven, backtested
 
 ## Features
 
-- **4 Accumulation Strategies:**
+- **6 Accumulation Strategies:**
   - Dollar Cost Averaging (DCA) - Fixed amount at regular intervals
   - Value Averaging - Adjust purchases to meet target portfolio growth
   - 200-Day Moving Average - Buy more when price is below the MA
   - RSI Strategy - Increase purchases when oversold
+  - Drawdown Buying - Buy more the further Bitcoin is below its all-time high
+  - Volatility Scaling - Buy more when the market is unusually turbulent
 
 - **Bitaroo Integration:** Direct API connection to Australia's Bitcoin exchange
 - **Secure:** API keys encrypted with AES-256-GCM, stored locally
@@ -61,7 +63,7 @@ Convex HTTP actions (the routes in `convex/http.ts`) are served on the deploymen
 bunx convex dev
 ```
 
-Follow the prompts to create a new Convex project or link an existing one.
+Follow the prompts to create a new Convex project or link an existing one. This also pushes the schema and regenerates `convex/_generated`, which is required after any new table or function module (the `athState` table and `convex/athState.ts` are the most recent additions). Run `bunx convex codegen` if you only need the generated types refreshed.
 
 ### 5. Run Development Server
 
@@ -122,6 +124,49 @@ Uses the Relative Strength Index to identify oversold conditions and increase pu
   - Below 30: Extreme oversold (default 2x)
   - Below 40: Oversold (default 1.5x)
   - Below 50: Mild oversold (default 1.2x)
+
+### Drawdown Buying
+
+Buys a tiered multiple of the base amount the further Bitcoin trades below its all-time high. The deeper the drawdown, the larger the purchase.
+
+**Best for:** Accumulating through bear markets and capitulation
+
+**Config:**
+- Base Amount (AUD): Standard purchase amount
+- Drawdown Tiers: Multipliers for how far price sits below the ATH
+  - 15% or more below: default 1.5x
+  - 30% or more below: default 2x
+  - 50% or more below: default 3x
+  - 70% or more below: default 4x
+
+The all-time high is tracked as a running maximum stored in Convex, seeded from the last 365 days of CoinGecko history, because the free CoinGecko tier caps price history at 365 days. The cron and strategy execution paths raise the stored ATH if the current price or recent history exceeds it; `GET /api/bitaroo/market` reads it read-only and caches it for 60 seconds so dashboard polling does not write to Convex on every request.
+
+If the true AUD all-time high is older than 365 days, the stored ATH starts too low and drawdowns are understated until price makes a new high. Set `ATH_SEED_AUD` to the true historical high to seed the stored value on the next market data fetch. The seed is re-evaluated on every fetch: it raises the stored ATH whenever the stored value is read successfully and is lower than the seed, so leave it set only while the stored value is below the true high and unset it once the running maximum has passed it. If the stored value cannot be read (a Convex error), no write happens at all and the seed is only used locally for that response, so a transient failure can never lower the stored ATH.
+
+Two guards protect the stored ATH from being permanently inflated by a bad price point:
+
+- A candidate more than 50% above the stored ATH is clamped to 1.5x the stored value in `lib/ath.ts` (the Convex `athState.set` mutation rejects anything above that ratio), so a spurious Bitaroo mid or bad CoinGecko point cannot ratchet the value up in one step, while a genuinely higher 365-day high still converges over a few fetches.
+- `DELETE /ath` on the Convex HTTP API resets the stored ATH: no query string clears it (it reseeds from history on the next fetch), `?athAUD=183000` sets it to an exact value.
+
+```bash
+curl -X DELETE "$CONVEX_URL/ath" -H "Authorization: Bearer $CRON_SECRET"
+```
+
+This was the strongest and most parameter-robust strategy in backtesting, improving average cost basis by roughly 24-35% versus fixed DCA across 2014-2026 windows and staying positive in every parameterization tested.
+
+### Volatility Scaling
+
+Scales purchases up when 30-day annualized realized volatility is elevated, on the basis that turbulent markets offer better average entries.
+
+**Best for:** Diversifying signals alongside another strategy
+
+**Config:**
+- Base Amount (AUD): Standard purchase amount
+- Volatility Tiers: Multipliers for annualized 30-day realized volatility
+  - Above 60%: default 1.5x
+  - Above 80%: default 2x
+
+Be aware of the tradeoff: in backtesting this was the most complementary signal available - essentially uncorrelated with the trend and momentum strategies - but modest on its own, improving cost basis by only 0.2-7.3%. It is best run alongside another strategy rather than as the sole approach.
 
 ## Project Structure
 
@@ -196,14 +241,19 @@ Cron expressions are evaluated in the server's timezone, which is UTC on Vercel.
 
 ### Vercel (Recommended)
 
-1. Push to GitHub
-2. Import project in Vercel
-3. Add environment variables in Vercel dashboard:
+1. Run `bunx convex codegen` and commit `convex/_generated` (it is checked in, so a fresh clone and CI type-check without a Convex login)
+2. Push to GitHub
+3. Import project in Vercel
+4. Add environment variables in Vercel dashboard:
    - `ENCRYPTION_KEY` - 64-character hex string (generate with `openssl rand -hex 32`)
    - `CRON_SECRET` - Secret for cron authentication (generate with `openssl rand -hex 32`)
    - `CONVEX_URL` - Your Convex HTTP actions URL (server-side, `https://your-project.convex.site`)
    - `NEXT_PUBLIC_CONVEX_URL` - Your Convex deployment URL (client-side, `https://your-project.convex.cloud`)
-4. Deploy
+   - `CONVEX_DEPLOY_KEY` - Deploy key from the Convex dashboard, so the build can push the schema
+5. Set the Vercel build command to `bun run build:deploy`
+6. Deploy
+
+`build:deploy` runs `convex deploy --cmd 'bun run build'`, which pushes the Convex schema and functions **before** building the Next app. That ordering is load-bearing: the `athState` table and the `drawdown`/`volatility` strategy types must exist in the deployment before the app writes them, otherwise `/api/strategies/sync` reports those strategies as failed until the schema is pushed (the other strategies still sync - each entry is applied independently).
 
 The Vercel cron is pre-configured in `vercel.json` to run daily at 9 AM UTC:
 
@@ -263,12 +313,17 @@ bun test tests/dca.test.ts
 | `value-averaging.test.ts` | 11 | Portfolio math, growth calculations |
 | `moving-average.test.ts` | 13 | MA strategy, tiered multipliers |
 | `rsi.test.ts` | 10 | RSI thresholds, condition detection |
-| `market-data.test.ts` | 13 | SMA, RSI, 200-day MA calculations |
-| `crypto.test.ts` | 16 | Encryption round-trips, tampering detection |
-| `bitaroo.test.ts` | 8 | API client with mocked fetch |
-| `strategies.test.ts` | 8 | Strategy orchestrator, combinations |
+| `drawdown.test.ts` | 14 | Drawdown tiers, missing ATH handling |
+| `volatility.test.ts` | 12 | Volatility tiers, missing data handling |
+| `market-data.test.ts` | 17 | SMA, RSI, 200-day MA, realized volatility |
+| `ath.test.ts` | 8 | ATH resolution, sanity bound, seeding, fallbacks |
+| `crypto.test.ts` | 19 | Encryption round-trips, tampering detection |
+| `bitaroo.test.ts` | 16 | API client with mocked fetch |
+| `convex-http.test.ts` | 6 | Convex HTTP actions URL resolution |
+| `order-reconciliation.test.ts` | 3 | Fill reconciliation from trade history |
+| `strategies.test.ts` | 14 | Strategy orchestrator, combinations |
 
-**Total:** 91 tests, 154 assertions
+**Total:** 155 tests, 313 assertions
 
 ## Disclaimer
 

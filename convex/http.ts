@@ -5,7 +5,14 @@ import { Id } from "./_generated/dataModel";
 
 const http = httpRouter();
 
-const STRATEGY_TYPES = ["dca", "value_averaging", "moving_average", "rsi"] as const;
+const STRATEGY_TYPES = [
+  "dca",
+  "value_averaging",
+  "moving_average",
+  "rsi",
+  "drawdown",
+  "volatility",
+] as const;
 const PURCHASE_STATUSES = ["pending", "filled", "partial", "cancelled", "failed"] as const;
 
 type StrategyType = (typeof STRATEGY_TYPES)[number];
@@ -21,6 +28,16 @@ type StrategyConfig = {
     below30: number;
     below40: number;
     below50: number;
+  };
+  drawdownTiers?: {
+    down15: number;
+    down30: number;
+    down50: number;
+    down70: number;
+  };
+  volTiers?: {
+    above60: number;
+    above80: number;
   };
 };
 
@@ -79,6 +96,35 @@ function sanitizeStrategyConfig(input: unknown): StrategyConfig | null {
       return null;
     }
     config.rsiThresholds = { below30, below40, below50 };
+  }
+
+  if (raw.drawdownTiers !== undefined) {
+    const tiers = raw.drawdownTiers;
+    if (!tiers || typeof tiers !== "object" || Array.isArray(tiers)) {
+      return null;
+    }
+    const { down15, down30, down50, down70 } = tiers as Record<string, unknown>;
+    if (
+      !isFiniteNumber(down15) ||
+      !isFiniteNumber(down30) ||
+      !isFiniteNumber(down50) ||
+      !isFiniteNumber(down70)
+    ) {
+      return null;
+    }
+    config.drawdownTiers = { down15, down30, down50, down70 };
+  }
+
+  if (raw.volTiers !== undefined) {
+    const tiers = raw.volTiers;
+    if (!tiers || typeof tiers !== "object" || Array.isArray(tiers)) {
+      return null;
+    }
+    const { above60, above80 } = tiers as Record<string, unknown>;
+    if (!isFiniteNumber(above60) || !isFiniteNumber(above80)) {
+      return null;
+    }
+    config.volTiers = { above60, above80 };
   }
 
   return config;
@@ -274,56 +320,66 @@ http.route({
       });
     }
 
+    const failed: string[] = [];
+
     for (const entry of entries) {
-      const existing = await ctx.runQuery(internal.strategies.getByUserAndType, {
-        userId: user._id,
-        type: entry.type,
-      });
-
-      let strategyId: Id<"strategies">;
-
-      if (existing) {
-        strategyId = existing._id;
-        await ctx.runMutation(internal.strategies.update, {
-          id: strategyId,
-          enabled: entry.enabled,
-          config: entry.config,
-        });
-      } else {
-        strategyId = await ctx.runMutation(internal.strategies.create, {
+      try {
+        const existing = await ctx.runQuery(internal.strategies.getByUserAndType, {
           userId: user._id,
           type: entry.type,
-          enabled: entry.enabled,
-          config: entry.config,
         });
-      }
 
-      const job = await ctx.runQuery(internal.scheduledJobs.getByStrategy, { strategyId });
+        let strategyId: Id<"strategies">;
 
-      if (job) {
-        const isDue = job.nextRun <= Date.now();
-        const scheduleChanged = job.cronExpression !== entry.cronExpression;
-        const wasReEnabled = entry.enabled && !job.enabled;
-        const preserveNextRun = isDue && !scheduleChanged && !wasReEnabled;
+        if (existing) {
+          strategyId = existing._id;
+          await ctx.runMutation(internal.strategies.update, {
+            id: strategyId,
+            enabled: entry.enabled,
+            config: entry.config,
+          });
+        } else {
+          strategyId = await ctx.runMutation(internal.strategies.create, {
+            userId: user._id,
+            type: entry.type,
+            enabled: entry.enabled,
+            config: entry.config,
+          });
+        }
 
-        await ctx.runMutation(internal.scheduledJobs.update, {
-          id: job._id,
-          cronExpression: entry.cronExpression,
-          enabled: entry.enabled,
-          nextRun: preserveNextRun ? undefined : entry.nextRun,
-        });
-      } else {
-        await ctx.runMutation(internal.scheduledJobs.create, {
-          userId: user._id,
-          strategyId,
-          cronExpression: entry.cronExpression,
-          enabled: entry.enabled,
-          nextRun: entry.nextRun,
-        });
+        const job = await ctx.runQuery(internal.scheduledJobs.getByStrategy, { strategyId });
+
+        if (job) {
+          const isDue = job.nextRun <= Date.now();
+          const scheduleChanged = job.cronExpression !== entry.cronExpression;
+          const wasReEnabled = entry.enabled && !job.enabled;
+          const preserveNextRun = isDue && !scheduleChanged && !wasReEnabled;
+
+          await ctx.runMutation(internal.scheduledJobs.update, {
+            id: job._id,
+            cronExpression: entry.cronExpression,
+            enabled: entry.enabled,
+            nextRun: preserveNextRun ? undefined : entry.nextRun,
+          });
+        } else {
+          await ctx.runMutation(internal.scheduledJobs.create, {
+            userId: user._id,
+            strategyId,
+            cronExpression: entry.cronExpression,
+            enabled: entry.enabled,
+            nextRun: entry.nextRun,
+          });
+        }
+      } catch (error) {
+        console.error(
+          `Failed to sync strategy ${entry.type}:`,
+          error instanceof Error ? error.message : "Unknown error"
+        );
+        failed.push(entry.type);
       }
     }
 
-    return new Response(JSON.stringify({ success: true }), {
+    return new Response(JSON.stringify({ success: failed.length === 0, failed }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });
@@ -569,6 +625,136 @@ http.route({
     }
 
     return new Response(JSON.stringify({ success: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }),
+});
+
+http.route({
+  path: "/ath",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const authHeader = request.headers.get("Authorization");
+    const cronSecret = process.env.CRON_SECRET;
+
+    if (!cronSecret) {
+      return new Response(JSON.stringify({ error: "Server configuration error" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (authHeader !== `Bearer ${cronSecret}`) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const state = await ctx.runQuery(internal.athState.get, {});
+
+    return new Response(JSON.stringify({ athAUD: state ? state.athAUD : null }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }),
+});
+
+http.route({
+  path: "/ath",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const authHeader = request.headers.get("Authorization");
+    const cronSecret = process.env.CRON_SECRET;
+
+    if (!cronSecret) {
+      return new Response(JSON.stringify({ error: "Server configuration error" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (authHeader !== `Bearer ${cronSecret}`) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const body = await request.json();
+    const { athAUD, force } = body ?? {};
+
+    if (!isFiniteNumber(athAUD) || athAUD <= 0) {
+      return new Response(JSON.stringify({ error: "Invalid request" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (force !== undefined && typeof force !== "boolean") {
+      return new Response(JSON.stringify({ error: "Invalid request" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const stored = await ctx.runMutation(internal.athState.set, {
+      athAUD,
+      force: force === true,
+    });
+
+    return new Response(JSON.stringify({ athAUD: stored }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }),
+});
+
+http.route({
+  path: "/ath",
+  method: "DELETE",
+  handler: httpAction(async (ctx, request) => {
+    const authHeader = request.headers.get("Authorization");
+    const cronSecret = process.env.CRON_SECRET;
+
+    if (!cronSecret) {
+      return new Response(JSON.stringify({ error: "Server configuration error" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (authHeader !== `Bearer ${cronSecret}`) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const rawAth = new URL(request.url).searchParams.get("athAUD");
+
+    if (rawAth === null) {
+      const stored = await ctx.runMutation(internal.athState.reset, {});
+
+      return new Response(JSON.stringify({ athAUD: stored }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const athAUD = Number(rawAth);
+
+    if (!isFiniteNumber(athAUD) || athAUD <= 0) {
+      return new Response(JSON.stringify({ error: "Invalid request" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const stored = await ctx.runMutation(internal.athState.reset, { athAUD });
+
+    return new Response(JSON.stringify({ athAUD: stored }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });

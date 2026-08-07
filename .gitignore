@@ -41,9 +41,6 @@ vercel-env.txt
 *.tsbuildinfo
 next-env.d.ts
 
-# convex generated
-convex/_generated/
-
 # verdent
 .verdent/
 .env*.local

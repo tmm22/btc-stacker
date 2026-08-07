@@ -40,6 +40,8 @@ const strategyLabels: Record<string, string> = {
   value_averaging: "Value Avg",
   moving_average: "MA Strategy",
   rsi: "RSI",
+  drawdown: "Drawdown",
+  volatility: "Volatility",
   manual: "Manual",
 };
 

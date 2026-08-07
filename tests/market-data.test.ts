@@ -1,5 +1,10 @@
 import { describe, test, expect } from "bun:test";
-import { calculateSMA, calculateRSI, calculate200DayMA } from "../lib/market-data";
+import {
+  calculateSMA,
+  calculateRSI,
+  calculate200DayMA,
+  calculateRealizedVolatility,
+} from "../lib/market-data";
 
 describe("Market Data Calculations", () => {
   describe("calculateSMA", () => {
@@ -99,6 +104,36 @@ describe("Market Data Calculations", () => {
       const result = calculateRSI(prices, 14);
 
       expect(result).toBe(100);
+    });
+  });
+
+  describe("calculateRealizedVolatility", () => {
+    test("matches hand-computed annualized volatility", () => {
+      const prices = [100, 110, 99];
+      const result = calculateRealizedVolatility(prices, 2);
+
+      expect(result).toBeCloseTo(2.7109118, 6);
+    });
+
+    test("uses only the last N returns", () => {
+      const prices = [10, 500, 100, 110, 99];
+      const result = calculateRealizedVolatility(prices, 2);
+
+      expect(result).toBeCloseTo(2.7109118, 6);
+    });
+
+    test("returns null when not enough data", () => {
+      const prices = Array(30).fill(100);
+      const result = calculateRealizedVolatility(prices, 30);
+
+      expect(result).toBeNull();
+    });
+
+    test("returns 0 for constant prices", () => {
+      const prices = Array(31).fill(100);
+      const result = calculateRealizedVolatility(prices, 30);
+
+      expect(result).toBe(0);
     });
   });
 });

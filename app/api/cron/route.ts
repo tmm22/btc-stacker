@@ -3,7 +3,7 @@ import { createBitarooClient, BitarooApiError } from "@/lib/bitaroo";
 import { getConvexHttpActionsUrl } from "@/lib/convex-http";
 import { reconcileOrder } from "@/lib/order-reconciliation";
 import { rotateCiphertextIfNeeded } from "@/lib/crypto";
-import { fetchMarketData } from "@/lib/market-data";
+import { fetchMarketDataWithAth } from "@/lib/ath";
 import { executeStrategy, StrategyType, StrategyConfig } from "@/lib/strategies";
 import { getNextRunTime } from "@/lib/scheduler";
 
@@ -143,7 +143,7 @@ async function executeJob(job: DueJob, fullApiKey: string | null): Promise<Execu
 
   try {
     const client = createBitarooClient(fullApiKey);
-    const marketData = await fetchMarketData(fullApiKey);
+    const marketData = await fetchMarketDataWithAth(fullApiKey);
 
     const result = executeStrategy(
       strategy.type,

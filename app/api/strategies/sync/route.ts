@@ -17,13 +17,34 @@ const strategyConfigSchema = z.object({
       below50: z.number().positive(),
     })
     .optional(),
+  drawdownTiers: z
+    .object({
+      down15: z.number().positive(),
+      down30: z.number().positive(),
+      down50: z.number().positive(),
+      down70: z.number().positive(),
+    })
+    .optional(),
+  volTiers: z
+    .object({
+      above60: z.number().positive(),
+      above80: z.number().positive(),
+    })
+    .optional(),
 });
 
 const syncStrategiesSchema = z.object({
   strategies: z
     .array(
       z.object({
-        type: z.enum(["dca", "value_averaging", "moving_average", "rsi"]),
+        type: z.enum([
+          "dca",
+          "value_averaging",
+          "moving_average",
+          "rsi",
+          "drawdown",
+          "volatility",
+        ]),
         enabled: z.boolean(),
         config: strategyConfigSchema,
       })
@@ -102,6 +123,20 @@ export async function POST(request: NextRequest) {
       console.error("Failed to sync strategies to Convex:", convexResponse.status);
       return NextResponse.json(
         { error: "Failed to sync strategies" },
+        { status: 502 }
+      );
+    }
+
+    const convexResult = await convexResponse.json().catch(() => null);
+    const failed = Array.isArray(convexResult?.failed) ? convexResult.failed : [];
+
+    if (failed.length > 0) {
+      console.error("Convex rejected strategies during sync:", failed.join(", "));
+      return NextResponse.json(
+        {
+          error: `Failed to sync ${failed.join(", ")}. Push the Convex schema with \`bunx convex deploy\` and try again.`,
+          failed,
+        },
         { status: 502 }
       );
     }

@@ -13,8 +13,15 @@ See https://docs.convex.dev/functions for more.
 | `/purchases/list` | GET | List purchases, newest first (`?limit=`, default 50) |
 | `/purchases/record` | POST | Insert a purchase |
 | `/cron/record-execution` | POST | Patch a scheduled job's `nextRun`, optionally the strategy's `lastRun` and a purchase |
+| `/ath` | GET | Read the stored all-time high (`{ athAUD: number \| null }`) |
+| `/ath` | POST | Raise the stored all-time high; rejects candidates more than 50% above the stored value unless `force: true` |
+| `/ath` | DELETE | Reset the stored all-time high: no query string clears it, `?athAUD=183000` sets an exact value |
 
 Set the Next.js `CONVEX_URL` env var to the `.convex.site` URL. `lib/convex-http.ts` rewrites a `.convex.cloud` value to `.convex.site` as a fallback.
+
+After adding or changing a function module or table (for example `athState.ts` and the `athState` table), run `bunx convex dev` or `bunx convex codegen` to regenerate `_generated/api.d.ts` and push the schema, and commit `_generated` - it is checked into the repo so a fresh clone and CI type-check without a Convex login. `/ath` and the `drawdown`/`volatility` strategy rows cannot be written until the schema is pushed, which is why deploys should run `bun run build:deploy` (`convex deploy --cmd 'bun run build'`) so the push happens before the Next app ships.
+
+`/strategies/sync` applies each entry independently and returns `{ success, failed }`, where `failed` lists the strategy types whose writes threw. A type the deployed schema does not know about therefore fails on its own instead of aborting the whole sync and leaving the other strategies half-applied.
 
 A query function that takes two arguments looks like:
 

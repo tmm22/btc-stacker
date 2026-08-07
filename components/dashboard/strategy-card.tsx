@@ -7,9 +7,22 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { formatAUD } from "@/lib/utils";
-import { Zap, Settings2, TrendingDown, Activity } from "lucide-react";
+import {
+  Zap,
+  Settings2,
+  TrendingDown,
+  Activity,
+  ArrowDownToLine,
+  Waves,
+} from "lucide-react";
 
-type StrategyType = "dca" | "value_averaging" | "moving_average" | "rsi";
+type StrategyType =
+  | "dca"
+  | "value_averaging"
+  | "moving_average"
+  | "rsi"
+  | "drawdown"
+  | "volatility";
 
 interface StrategyConfig {
   enabled: boolean;
@@ -23,6 +36,16 @@ interface StrategyConfig {
     below40: number;
     below50: number;
   };
+  drawdownTiers?: {
+    down15: number;
+    down30: number;
+    down50: number;
+    down70: number;
+  };
+  volTiers?: {
+    above60: number;
+    above80: number;
+  };
 }
 
 interface StrategyCardProps {
@@ -35,6 +58,8 @@ interface StrategyCardProps {
     price: number;
     ma200: number | null;
     rsi14: number | null;
+    drawdownPercent?: number | null;
+    vol30?: number | null;
   };
 }
 
@@ -62,6 +87,18 @@ const strategyInfo = {
     description: "Increase purchases when RSI indicates oversold",
     icon: Activity,
     color: "text-orange-500",
+  },
+  drawdown: {
+    name: "Drawdown Buying",
+    description: "Buy more the further Bitcoin is below its all-time high",
+    icon: ArrowDownToLine,
+    color: "text-red-500",
+  },
+  volatility: {
+    name: "Volatility Scaling",
+    description: "Buy more when the market is unusually turbulent",
+    icon: Waves,
+    color: "text-cyan-500",
   },
 };
 
@@ -293,6 +330,192 @@ export function StrategyCard({
                     : marketData.rsi14 < 50
                     ? "Mild oversold"
                     : "Neutral conditions"}
+                </p>
+              </div>
+            )}
+          </>
+        )}
+
+        {type === "drawdown" && (
+          <>
+            <div className="space-y-2">
+              <Label>Base Amount (AUD)</Label>
+              <Input
+                type="number"
+                value={localConfig.baseAmountAUD || 100}
+                onChange={(e) =>
+                  handleChange("baseAmountAUD", parseFloat(e.target.value) || 0)
+                }
+                min={10}
+                step={10}
+              />
+            </div>
+            <div className="grid grid-cols-4 gap-2">
+              <div className="space-y-1">
+                <Label className="text-xs">{"≥"}15%</Label>
+                <Input
+                  type="number"
+                  value={localConfig.drawdownTiers?.down15 || 1.5}
+                  onChange={(e) =>
+                    handleChange("drawdownTiers", {
+                      ...localConfig.drawdownTiers,
+                      down15: parseFloat(e.target.value) || 1,
+                    })
+                  }
+                  min={1}
+                  max={6}
+                  step={0.1}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">{"≥"}30%</Label>
+                <Input
+                  type="number"
+                  value={localConfig.drawdownTiers?.down30 || 2}
+                  onChange={(e) =>
+                    handleChange("drawdownTiers", {
+                      ...localConfig.drawdownTiers,
+                      down30: parseFloat(e.target.value) || 1,
+                    })
+                  }
+                  min={1}
+                  max={6}
+                  step={0.1}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">{"≥"}50%</Label>
+                <Input
+                  type="number"
+                  value={localConfig.drawdownTiers?.down50 || 3}
+                  onChange={(e) =>
+                    handleChange("drawdownTiers", {
+                      ...localConfig.drawdownTiers,
+                      down50: parseFloat(e.target.value) || 1,
+                    })
+                  }
+                  min={1}
+                  max={6}
+                  step={0.1}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">{"≥"}70%</Label>
+                <Input
+                  type="number"
+                  value={localConfig.drawdownTiers?.down70 || 4}
+                  onChange={(e) =>
+                    handleChange("drawdownTiers", {
+                      ...localConfig.drawdownTiers,
+                      down70: parseFloat(e.target.value) || 1,
+                    })
+                  }
+                  min={1}
+                  max={6}
+                  step={0.1}
+                />
+              </div>
+            </div>
+            {typeof marketData?.drawdownPercent === "number" && (
+              <div className="rounded-lg bg-gray-800 p-3 text-sm">
+                <p className="text-gray-400">
+                  {marketData.drawdownPercent.toFixed(1)}% below all-time high
+                </p>
+                <p
+                  className={
+                    marketData.drawdownPercent >= 50
+                      ? "text-green-500"
+                      : marketData.drawdownPercent >= 15
+                      ? "text-yellow-500"
+                      : "text-gray-400"
+                  }
+                >
+                  {marketData.drawdownPercent >= 70
+                    ? `Deep capitulation - ${localConfig.drawdownTiers?.down70 || 4}x multiplier active!`
+                    : marketData.drawdownPercent >= 50
+                    ? `Major drawdown - ${localConfig.drawdownTiers?.down50 || 3}x multiplier active`
+                    : marketData.drawdownPercent >= 30
+                    ? `Correction - ${localConfig.drawdownTiers?.down30 || 2}x multiplier active`
+                    : marketData.drawdownPercent >= 15
+                    ? `Mild dip - ${localConfig.drawdownTiers?.down15 || 1.5}x multiplier active`
+                    : "Near all-time high - Using base amount"}
+                </p>
+              </div>
+            )}
+            <p className="text-xs text-gray-500">
+              The all-time high is tracked from the last 365 days of price history
+              unless seeded with the true historical high via ATH_SEED_AUD.
+            </p>
+          </>
+        )}
+
+        {type === "volatility" && (
+          <>
+            <div className="space-y-2">
+              <Label>Base Amount (AUD)</Label>
+              <Input
+                type="number"
+                value={localConfig.baseAmountAUD || 100}
+                onChange={(e) =>
+                  handleChange("baseAmountAUD", parseFloat(e.target.value) || 0)
+                }
+                min={10}
+                step={10}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <Label className="text-xs">Vol {"≥"} 60%</Label>
+                <Input
+                  type="number"
+                  value={localConfig.volTiers?.above60 || 1.5}
+                  onChange={(e) =>
+                    handleChange("volTiers", {
+                      ...localConfig.volTiers,
+                      above60: parseFloat(e.target.value) || 1,
+                    })
+                  }
+                  min={1}
+                  max={6}
+                  step={0.1}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Vol {"≥"} 80%</Label>
+                <Input
+                  type="number"
+                  value={localConfig.volTiers?.above80 || 2}
+                  onChange={(e) =>
+                    handleChange("volTiers", {
+                      ...localConfig.volTiers,
+                      above80: parseFloat(e.target.value) || 1,
+                    })
+                  }
+                  min={1}
+                  max={6}
+                  step={0.1}
+                />
+              </div>
+            </div>
+            {typeof marketData?.vol30 === "number" && (
+              <div className="rounded-lg bg-gray-800 p-3 text-sm">
+                <p className="text-gray-400">
+                  30-day volatility: {(marketData.vol30 * 100).toFixed(0)}%
+                </p>
+                <p
+                  className={
+                    marketData.vol30 >= 0.8
+                      ? "text-green-500"
+                      : marketData.vol30 >= 0.6
+                      ? "text-yellow-500"
+                      : "text-gray-400"
+                  }
+                >
+                  {marketData.vol30 >= 0.8
+                    ? `High turbulence - ${localConfig.volTiers?.above80 || 2}x multiplier active!`
+                    : marketData.vol30 >= 0.6
+                    ? `Elevated turbulence - ${localConfig.volTiers?.above60 || 1.5}x multiplier active`
+                    : "Calm market - Using base amount"}
                 </p>
               </div>
             )}

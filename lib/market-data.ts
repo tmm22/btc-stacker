@@ -21,6 +21,10 @@ export interface MarketData {
   price: number;
   ma200: number | null;
   rsi14: number | null;
+  vol30: number | null;
+  high365: number | null;
+  athAUD: number | null;
+  drawdownPercent: number | null;
   timestamp: number;
 }
 
@@ -267,10 +271,36 @@ export function calculateRSI(
   return rsi;
 }
 
+export function calculateRealizedVolatility(
+  prices: number[],
+  period: number = 30
+): number | null {
+  if (prices.length < period + 1) {
+    return null;
+  }
+
+  const returns: number[] = [];
+  for (let i = 1; i < prices.length; i++) {
+    returns.push(Math.log(prices[i] / prices[i - 1]));
+  }
+
+  const relevantReturns = returns.slice(-period);
+  const mean =
+    relevantReturns.reduce((acc, value) => acc + value, 0) / period;
+  const variance =
+    relevantReturns.reduce(
+      (acc, value) => acc + Math.pow(value - mean, 2),
+      0
+    ) /
+    (period - 1);
+
+  return Math.sqrt(variance) * Math.sqrt(365);
+}
+
 export async function fetchMarketData(apiKey?: string): Promise<MarketData> {
   const [currentPrice, historicalPrices] = await Promise.all([
     apiKey ? fetchBitcoinPriceFromBitaroo(apiKey) : fetchBitcoinPriceAUD(),
-    fetchHistoricalPrices(200),
+    fetchHistoricalPrices(365),
   ]);
 
   const allPrices = [...historicalPrices, currentPrice];
@@ -279,6 +309,10 @@ export async function fetchMarketData(apiKey?: string): Promise<MarketData> {
     price: currentPrice,
     ma200: calculate200DayMA(allPrices),
     rsi14: calculateRSI(allPrices, 14),
+    vol30: calculateRealizedVolatility(allPrices, 30),
+    high365: Math.max(...allPrices),
+    athAUD: null,
+    drawdownPercent: null,
     timestamp: Date.now(),
   };
 }

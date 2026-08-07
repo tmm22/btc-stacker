@@ -3,7 +3,8 @@ import { createBitarooClient, BitarooApiError } from "@/lib/bitaroo";
 import { decryptApiKeyHeader } from "@/lib/crypto";
 import { getConvexHttpActionsUrl } from "@/lib/convex-http";
 import { reconcileOrder } from "@/lib/order-reconciliation";
-import { fetchMarketData, MarketDataError } from "@/lib/market-data";
+import { MarketDataError } from "@/lib/market-data";
+import { fetchMarketDataWithAth } from "@/lib/ath";
 import {
   executeStrategy,
   StrategyType,
@@ -25,7 +26,14 @@ interface RecordPurchasePayload {
 }
 
 const executeStrategySchema = z.object({
-  strategyType: z.enum(["dca", "value_averaging", "moving_average", "rsi"]),
+  strategyType: z.enum([
+    "dca",
+    "value_averaging",
+    "moving_average",
+    "rsi",
+    "drawdown",
+    "volatility",
+  ]),
   config: z.object({
     amountAUD: z.number().positive().optional(),
     frequency: z.enum(["daily", "weekly", "monthly"]).optional(),
@@ -37,6 +45,20 @@ const executeStrategySchema = z.object({
         below30: z.number().positive(),
         below40: z.number().positive(),
         below50: z.number().positive(),
+      })
+      .optional(),
+    drawdownTiers: z
+      .object({
+        down15: z.number().positive(),
+        down30: z.number().positive(),
+        down50: z.number().positive(),
+        down70: z.number().positive(),
+      })
+      .optional(),
+    volTiers: z
+      .object({
+        above60: z.number().positive(),
+        above80: z.number().positive(),
       })
       .optional(),
   }),
@@ -107,7 +129,7 @@ export async function POST(request: NextRequest) {
     const { apiKey, rotatedCiphertext } = decryptApiKeyHeader(encryptedApiKey);
     const client = createBitarooClient(apiKey);
 
-    const marketData = await fetchMarketData(apiKey);
+    const marketData = await fetchMarketDataWithAth(apiKey);
 
     const result = executeStrategy(
       validatedData.strategyType as StrategyType,

@@ -170,6 +170,8 @@ export default function HistoryPage() {
             <option value="value_averaging">Value Averaging</option>
             <option value="moving_average">Moving Average</option>
             <option value="rsi">RSI</option>
+            <option value="drawdown">Drawdown</option>
+            <option value="volatility">Volatility</option>
             <option value="manual">Manual</option>
           </select>
         </CardHeader>

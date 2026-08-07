@@ -14,7 +14,9 @@ export default defineSchema({
       v.literal("dca"),
       v.literal("value_averaging"),
       v.literal("moving_average"),
-      v.literal("rsi")
+      v.literal("rsi"),
+      v.literal("drawdown"),
+      v.literal("volatility")
     ),
     enabled: v.boolean(),
     config: v.object({
@@ -28,6 +30,20 @@ export default defineSchema({
           below30: v.number(),
           below40: v.number(),
           below50: v.number(),
+        })
+      ),
+      drawdownTiers: v.optional(
+        v.object({
+          down15: v.number(),
+          down30: v.number(),
+          down50: v.number(),
+          down70: v.number(),
+        })
+      ),
+      volTiers: v.optional(
+        v.object({
+          above60: v.number(),
+          above80: v.number(),
         })
       ),
     }),
@@ -64,6 +80,11 @@ export default defineSchema({
   })
     .index("by_user", ["userId"])
     .index("by_strategy", ["strategyId"]),
+
+  athState: defineTable({
+    athAUD: v.number(),
+    updatedAt: v.number(),
+  }),
 
   marketSnapshots: defineTable({
     price: v.number(),

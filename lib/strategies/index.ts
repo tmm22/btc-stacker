@@ -7,9 +7,25 @@ import {
 } from "./value-averaging";
 import { calculateMovingAverageStrategy, MovingAverageConfig } from "./moving-average";
 import { calculateRSIStrategy, RSIConfig, getDefaultRSIThresholds } from "./rsi";
+import {
+  calculateDrawdownStrategy,
+  DrawdownConfig,
+  getDefaultDrawdownTiers,
+} from "./drawdown";
+import {
+  calculateVolatilityStrategy,
+  VolatilityConfig,
+  getDefaultVolTiers,
+} from "./volatility";
 import { MarketData } from "../market-data";
 
-export type StrategyType = "dca" | "value_averaging" | "moving_average" | "rsi";
+export type StrategyType =
+  | "dca"
+  | "value_averaging"
+  | "moving_average"
+  | "rsi"
+  | "drawdown"
+  | "volatility";
 
 export interface StrategyConfig {
   amountAUD?: number;
@@ -22,6 +38,16 @@ export interface StrategyConfig {
     below40: number;
     below50: number;
   };
+  drawdownTiers?: {
+    down15: number;
+    down30: number;
+    down50: number;
+    down70: number;
+  };
+  volTiers?: {
+    above60: number;
+    above80: number;
+  };
 }
 
 export interface StrategyExecutionResult {
@@ -33,6 +59,8 @@ export interface StrategyExecutionResult {
     price: number;
     ma200: number | null;
     rsi14: number | null;
+    vol30: number | null;
+    drawdownPercent: number | null;
   };
 }
 
@@ -55,6 +83,8 @@ export function executeStrategy(
       price: marketData.price,
       ma200: marketData.ma200,
       rsi14: marketData.rsi14,
+      vol30: marketData.vol30 ?? null,
+      drawdownPercent: marketData.drawdownPercent ?? null,
     },
   };
 
@@ -137,6 +167,39 @@ export function executeStrategy(
       };
     }
 
+    case "drawdown": {
+      const drawdownConfig: DrawdownConfig = {
+        baseAmountAUD: config.baseAmountAUD || 100,
+        drawdownTiers: config.drawdownTiers || getDefaultDrawdownTiers(),
+      };
+      const result = calculateDrawdownStrategy(
+        drawdownConfig,
+        marketData.price,
+        marketData.athAUD ?? null
+      );
+      return {
+        ...baseResult,
+        amountAUD: result.amountAUD,
+        reason: result.reason,
+      };
+    }
+
+    case "volatility": {
+      const volConfig: VolatilityConfig = {
+        baseAmountAUD: config.baseAmountAUD || 100,
+        volTiers: config.volTiers || getDefaultVolTiers(),
+      };
+      const result = calculateVolatilityStrategy(
+        volConfig,
+        marketData.vol30 ?? null
+      );
+      return {
+        ...baseResult,
+        amountAUD: result.amountAUD,
+        reason: result.reason,
+      };
+    }
+
     default:
       throw new Error(`Unknown strategy type: ${strategyType}`);
   }
@@ -172,6 +235,8 @@ export function combineStrategies(
       price: marketData.price,
       ma200: marketData.ma200,
       rsi14: marketData.rsi14,
+      vol30: marketData.vol30 ?? null,
+      drawdownPercent: marketData.drawdownPercent ?? null,
     },
   };
 }
@@ -180,4 +245,8 @@ export type { DCAConfig } from "./dca";
 export type { ValueAveragingConfig } from "./value-averaging";
 export type { MovingAverageConfig } from "./moving-average";
 export type { RSIConfig } from "./rsi";
+export type { DrawdownConfig } from "./drawdown";
+export type { VolatilityConfig } from "./volatility";
 export { getDefaultRSIThresholds } from "./rsi";
+export { getDefaultDrawdownTiers } from "./drawdown";
+export { getDefaultVolTiers } from "./volatility";

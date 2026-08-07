@@ -5,7 +5,13 @@ import { StrategyCard } from "@/components/dashboard/strategy-card";
 import { Button } from "@/components/ui/button";
 import { RefreshCw } from "lucide-react";
 
-type StrategyType = "dca" | "value_averaging" | "moving_average" | "rsi";
+type StrategyType =
+  | "dca"
+  | "value_averaging"
+  | "moving_average"
+  | "rsi"
+  | "drawdown"
+  | "volatility";
 
 interface StrategyConfig {
   enabled: boolean;
@@ -19,15 +25,35 @@ interface StrategyConfig {
     below40: number;
     below50: number;
   };
+  drawdownTiers?: {
+    down15: number;
+    down30: number;
+    down50: number;
+    down70: number;
+  };
+  volTiers?: {
+    above60: number;
+    above80: number;
+  };
 }
 
 interface MarketData {
   price: number;
   ma200: number | null;
   rsi14: number | null;
+  vol30: number | null;
+  athAUD: number | null;
+  drawdownPercent: number | null;
 }
 
-const strategyTypes: StrategyType[] = ["dca", "value_averaging", "moving_average", "rsi"];
+const strategyTypes: StrategyType[] = [
+  "dca",
+  "value_averaging",
+  "moving_average",
+  "rsi",
+  "drawdown",
+  "volatility",
+];
 
 const defaultConfigs: Record<StrategyType, StrategyConfig> = {
   dca: {
@@ -52,6 +78,24 @@ const defaultConfigs: Record<StrategyType, StrategyConfig> = {
       below30: 2,
       below40: 1.5,
       below50: 1.2,
+    },
+  },
+  drawdown: {
+    enabled: false,
+    baseAmountAUD: 100,
+    drawdownTiers: {
+      down15: 1.5,
+      down30: 2,
+      down50: 3,
+      down70: 4,
+    },
+  },
+  volatility: {
+    enabled: false,
+    baseAmountAUD: 100,
+    volTiers: {
+      above60: 1.5,
+      above80: 2,
     },
   },
 };
@@ -79,6 +123,19 @@ export default function StrategiesPage() {
               merged.rsiThresholds = {
                 ...(defaultConfigs[type].rsiThresholds ?? defaultConfigs.rsi.rsiThresholds!),
                 ...savedConfig?.rsiThresholds,
+              };
+            }
+            if (merged.drawdownTiers) {
+              merged.drawdownTiers = {
+                ...(defaultConfigs[type].drawdownTiers ??
+                  defaultConfigs.drawdown.drawdownTiers!),
+                ...savedConfig?.drawdownTiers,
+              };
+            }
+            if (merged.volTiers) {
+              merged.volTiers = {
+                ...(defaultConfigs[type].volTiers ?? defaultConfigs.volatility.volTiers!),
+                ...savedConfig?.volTiers,
               };
             }
             acc[type] = merged;
@@ -318,6 +375,22 @@ export default function StrategiesPage() {
             <p className="text-gray-400">
               Uses the Relative Strength Index to identify oversold conditions.
               Buys more aggressively when RSI indicates the market is oversold.
+            </p>
+          </div>
+          <div>
+            <h3 className="font-medium text-red-500">Drawdown Buying</h3>
+            <p className="text-gray-400">
+              Scales purchases up the further Bitcoin trades below its cycle peak.
+              The most robust performer across backtests, with the largest buys
+              reserved for the deepest drawdowns.
+            </p>
+          </div>
+          <div>
+            <h3 className="font-medium text-cyan-500">Volatility Scaling</h3>
+            <p className="text-gray-400">
+              Buys more when 30-day realized volatility runs hot. Modest on its own,
+              it is a complementary signal designed to be combined with the other
+              strategies.
             </p>
           </div>
         </div>
