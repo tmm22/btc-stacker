@@ -288,11 +288,18 @@ Failures that cannot heal on their own are not re-armed at all: undecryptable cr
    - `CRON_SECRET` - Secret for cron authentication (generate with `openssl rand -hex 32`)
    - `CONVEX_URL` - Your Convex HTTP actions URL (server-side, `https://your-project.convex.site`)
    - `NEXT_PUBLIC_CONVEX_URL` - Your Convex deployment URL (client-side, `https://your-project.convex.cloud`)
-   - `CONVEX_DEPLOY_KEY` - Deploy key from the Convex dashboard, so the build can push the schema
-5. Set the Vercel build command to `bun run build:deploy`
-6. Deploy
+5. Deploy
 
-`build:deploy` runs `convex deploy --cmd 'bun run build'`, which pushes the Convex schema and functions **before** building the Next app. That ordering is load-bearing: the deployed schema must already accept what the app writes, otherwise `/api/strategies/sync` reports those strategies as failed until the schema is pushed (the other strategies still sync - each entry is applied independently). The pieces that must be pushed first are:
+**Convex and the app deploy separately, and Convex must go first** whenever a change adds a table, index, function module, or schema field:
+
+```bash
+bunx convex deploy      # push schema + functions
+git push                # Vercel builds and deploys the app
+```
+
+As shipped, `vercel.json` sets `buildCommand: "bun run build"`, so Vercel does **not** push Convex - you run `bunx convex deploy` yourself. The `build:deploy` script (`convex deploy --cmd 'bun run build'`) exists to combine the two, but using it requires adding a `CONVEX_DEPLOY_KEY` env var in Vercel and changing the build command; neither is configured by default.
+
+The ordering is load-bearing: the deployed schema must already accept what the app writes, otherwise `/api/strategies/sync` reports those strategies as failed until the schema is pushed (the other strategies still sync - each entry is applied independently). The pieces that must be pushed first are:
 
 - the `athState` table and the `drawdown`/`volatility` strategy types
 - `convex/validators.ts`, which makes every key of `strategies.config` optional - the previously deployed validator required all tier keys to be present numbers, so a config with a cleared field is rejected until it is pushed
@@ -300,7 +307,7 @@ Failures that cannot heal on their own are not re-armed at all: undecryptable cr
 
 If the app is deployed first, the dashboard surfaces a 502 naming the strategies that could not be saved rather than storing a partial configuration.
 
-7. Set the Convex deployment's own environment variables (these live in Convex, not Vercel):
+6. Set the Convex deployment's own environment variables (these live in Convex, not Vercel):
 
 ```bash
 bunx convex env set --prod CRON_SECRET <same value as the Vercel CRON_SECRET>
