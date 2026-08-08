@@ -1,11 +1,14 @@
 # Multi-Tenant & Security Roadmap
 
-**Status:** The isolated Phase 0 write-lockdown hotfix is deployed. The combined Phase 1 auth and
-additive Phase 2 foundation are implemented, generated and verified locally, but are not deployed.
+**Status:** The combined Phase 1 authentication and additive Phase 2 tenancy foundation are deployed
+to Convex production and `btc-stacker.vercel.app` after independent review. Anonymous pages and
+human APIs now fail closed; the write/manual-trade controls remain 405-locked. All six scheduled
+jobs matched the baseline before Convex, after Convex and after Next deployment. The exact owner
+remains inactive pending dashboard-team MFA and first sign-in.
 WorkOS production is active and fully configured; all Vercel/Convex auth variables and the exact
-owner allowlist are installed, while the owner remains inactive pending dashboard-team MFA and the
-reviewed deployment. Bitaroo replacement-key persistence/revocation, encryption-key rotation and
-production acceptance checks remain. Phase 3 adoption is still held until 2 September.
+owner allowlist are installed. Bitaroo replacement-key persistence/revocation, encryption-key
+rotation and authenticated acceptance checks remain. Phase 3 adoption is still held until
+2 September.
 **Last updated:** 2026-08-08
 **Owner decision on scope:** build multi-tenant, ship **invite-only**, never open public signup.
 
@@ -17,11 +20,10 @@ production acceptance checks remain. Phase 3 adoption is still held until 2 Sept
 > Read `agents.md` first. Its Safety Invariants are load-bearing on the money path and every phase
 > below is written to preserve them.
 
-> **Current working-tree deployment warning (2026-08-08):** this episode deliberately stages more
-> than the independently deployable Phase 0 patch. Do not deploy it until the WorkOS/Vercel and
-> Convex environment items in Phase 1 are complete. Deploy Convex schema/functions first and Next.js
-> second. If rollback is required, roll Next.js back first, then Convex; the new Next executor omits
-> tenant fields required by the old execution-report endpoint.
+> **Deployment record (2026-08-08):** after the environment gates and independent reviews passed,
+> Convex schema/functions were deployed first and Next.js second. Rollback remains Next.js first,
+> then Convex; the new Next executor omits tenant fields required by the old execution-report
+> endpoint. Phase 3 has a separate forward-fix-only rule in §7.
 
 ### Mandatory episode review
 
@@ -50,18 +52,15 @@ Record the review result in §11. A phase is not complete merely because its cod
   2026-08-08 found only **$0.05 AUD available**; a $90 buy needs about **$90.62** including the taker
   fee and safety margin. **The 1 September run will fail unless at least ~$90.57 AUD is deposited
   before then.** No balance-changing action was taken during this episode.
-- The production hotfix now returns 405 for the five unauthenticated credential/order/strategy
-  write methods. Health remains 200 and cron remains bearer-protected; no Convex function or
-  scheduled row was changed by that deployment. Dashboard pages remain public until the reviewed
-  combined auth release is configured and deployed.
-- The local working tree now has AuthKit page/API enforcement and exact stable-ID authorization.
-  Its production variables are configured fail-closed for exactly one inactive WorkOS user; the
-  current hotfix remains live until the independent release review and dashboard-team MFA gate are
-  complete.
+- The deployed application returns 405 for the five credential/order/strategy write methods. Health
+  is 200, unauthenticated cron is 401, anonymous human APIs are 401, and pages redirect to AuthKit.
+  The exact stable-ID allowlist fails closed for the one inactive production owner.
+- Convex Phase 2 was additive. Read-only checks before and after both deployments confirmed all six
+  schedule rows, including the September 1 `nextRun`, were unchanged.
 
-### 1.1 The open vulnerability
+### 1.1 The former open vulnerability (closed 2026-08-08)
 
-`POST /api/settings` has **no authentication**, and every Convex HTTP route resolves the user as
+Before Phase 0, `POST /api/settings` had **no authentication**, and every Convex HTTP route resolved the user as
 `internal.users.getFirst()` — so a ciphertext is not bound to any account. Any internet caller
 holding any working Bitaroo key can:
 
@@ -227,16 +226,16 @@ Safe to run before 1 September; does not touch the cron path.
       now selects Vercel's 22.x line rather than relying on an older project default.
 - [x] Convex env: `WORKOS_CLIENT_ID=client_01KZFY5DSC10CRW0C35V9KCSF4` on production
       deployment `hearty-warbler-142`.
-- [x] Code staged locally: `proxy.ts` using the Next 16 `authkitProxy()` API; `app/callback/route.ts` using
+- [x] Deployed: `proxy.ts` using the Next 16 `authkitProxy()` API; `app/callback/route.ts` using
       `handleAuth({ returnPathname: "/dashboard" })`; a documented sign-in **route handler** using
       `getSignInUrl()`; sign-out; and `lib/auth.ts`. Register callback, sign-in and sign-out URLs
       exactly in WorkOS. A login page alone is not a sign-in endpoint.
-- [x] Code staged locally: add the current Convex/WorkOS `customJwt` config, not a generic OIDC provider: WorkOS exposes
+- [x] Deployed: add the current Convex/WorkOS `customJwt` config, not a generic OIDC provider: WorkOS exposes
       its JWKS at `/sso/jwks/<clientId>` rather than OIDC discovery. Start from Convex's documented
       two-provider compatibility config, inspect a real token locally without logging it, and retain
       only the matching issuer when safe. The legacy provider without `applicationID` is
       client-isolated because its exact issuer contains the client ID.
-- [x] Code staged locally: call the auth helper **inside every user-facing route handler and every dashboard page**. API
+- [x] Deployed: call the auth helper **inside every user-facing route handler and every dashboard page**. API
       handlers return JSON 401/403; page wrappers may redirect. `proxy.ts` is defense in depth only.
       Explicit exceptions: callback/sign-in/sign-out, health, and `/api/cron` (which keeps bearer
       `CRON_SECRET` authentication). The proxy matcher excludes cron and health entirely so broken
@@ -252,7 +251,7 @@ Safe to run before 1 September; does not touch the cron path.
       usage remains inside the free tier.
 - [ ] Confirm the undocumented MFA recovery procedure with WorkOS and write it down before storing
       anyone else's credential.
-- [x] Code staged locally: add a transport/executor heartbeat row written by `cronTrigger`, including
+- [x] Deployed: add a transport/executor heartbeat row written by `cronTrigger`, including
       failed-job and budget-exhaustion state. Older overlapping invocations cannot overwrite a newer
       heartbeat. This replaces reliance on transient `console.error` output.
 
@@ -263,7 +262,7 @@ Safe to run before 1 September; does not touch the cron path.
 Additive schema only (new optional fields and empty tables always validate; a required field on an
 existing row **fails the push**).
 
-- [x] Code staged locally: schema adds an `exchangeCredentials` table; makes the legacy `users.encryptedApiKey` /
+- [x] Deployed: schema adds an `exchangeCredentials` table; makes the legacy `users.encryptedApiKey` /
       `encryptedApiSecret` fields optional; add stable `workosUserId` (or token identifier), email
       and `tradingEnabled`; add identity/credential indexes, `strategies.by_user_and_type`,
       `purchases.by_user_and_attempt_key`, and optional `athState.market`. New users default to
@@ -271,20 +270,20 @@ existing row **fails the push**).
 - [x] Keep credential saving, strategy writes and manual buying locked. They cannot be safely
       re-enabled until the WorkOS identity has been adopted; auth alone is not a mapping to legacy
       data.
-- [x] Code staged locally: add an explicit-user credential read endpoint for the executor and a separate compare-and-swap
+- [x] Deployed: add an explicit-user credential read endpoint for the executor and a separate compare-and-swap
       rotation write. Do not change the old `/keys/upsert` contract until every overlapping deployed
       executor understands the new shape.
-- [x] Code staged locally: teach `claimDue` to **dual-read**: prefer `exchangeCredentials`, fall back to the legacy
+- [x] Deployed: teach `claimDue` to **dual-read**: prefer `exchangeCredentials`, fall back to the legacy
       `users` row. **This ordering is load-bearing** — if `job.userId` is re-pointed before this
       ships, the executor hits the `!fullApiKey` branch, returns `rearmable: false`, and **trading
       stops silently with no retry**. Fall back only when the new row is absent, never when it exists
       but is corrupt, incomplete, disabled or undecryptable.
-- [x] Code staged locally: harden execution reporting now, before migration: require `jobId`; in one internal mutation
+- [x] Deployed: harden execution reporting now, before migration: require `jobId`; in one internal mutation
       load the job, verify `attemptKey === lastAttemptKey`, verify strategy ownership, derive tenant
       IDs, upsert the purchase and update job/strategy outcome. The HTTP body does not supply trusted
       `userId`/`strategyId` values. Finalized attempts cannot re-arm, an existing purchase blocks
       re-arm, order identity is immutable, and fill status refinement is monotonic.
-- [x] Code staged locally: add AAD-bound v2 encryption using `userId`, credential ID and a distinct field purpose. Cron
+- [x] Deployed: add AAD-bound v2 encryption using `userId`, credential ID and a distinct field purpose. Cron
       rotation uses compare-and-swap so an old ciphertext cannot overwrite a newly saved key.
 - [ ] Keep the browser bearer-token model in place but functionally locked until the owner migration
       is complete. Its removal and UI re-enable happen together after adoption:
@@ -296,7 +295,7 @@ existing row **fails the push**).
       - Every `localStorage` credential site across the 4 dashboard pages.
 - [x] Correct the false credential-storage claim in the staged settings UI.
 - [x] Correct the same false claim on the landing page.
-- [x] Code staged locally: ship the `next.config.ts` header fix and a CSP. Production omits
+- [x] Deployed: ship the `next.config.ts` header fix and a CSP. Production omits
       development `unsafe-eval`/WebSocket allowances; HSTS is production-only.
 
 ---
@@ -445,9 +444,17 @@ warning; root and Convex TypeScript passed; `bun run build` passed all 22 routes
 rows exactly. All six historical jobs had neither an attempt key nor a finalization marker. No valid-
 secret cron, claim mutation, order request, schedule write or balance-changing action was used.
 
-**Remaining external gates:** finish WorkOS dashboard-team MFA, deploy inactive Convex-first then
-Next, activate the owner, locally verify one real token without logging it, and complete read-only
-acceptance. The stored legacy Bitaroo credential still passes a read-only balance request, which
+**Deployment and anonymous acceptance:** Convex deployed first with only additive indexes/functions;
+the six schedule rows were unchanged immediately afterward. Vercel then built and deployed the 22-
+route authenticated release and aliased it to `btc-stacker.vercel.app`; the six rows remained
+unchanged again. Anonymous `/`, `/sign-in` and `/dashboard` redirect; health returns 200; cron and a
+human read API return 401; and all five locked credential/order/strategy write probes return 405.
+No valid-secret cron probe was used.
+
+**Remaining external gates:** finish WorkOS dashboard-team MFA, activate the owner, locally verify
+one real token without logging it, and complete authenticated
+acceptance. The inactive deployment and anonymous/read-only acceptance are complete. The stored
+legacy Bitaroo credential still passes a read-only balance request, which
 does not prove the reported replacement is installed or the superseded key is revoked; revoke
 nothing until the replacement identifier is matched and persisted. Encryption-key rotation also
 remains. Phase 3 stays prohibited until 2 September and must use a fresh finalized post-run snapshot.
