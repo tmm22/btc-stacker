@@ -1,7 +1,10 @@
 import Link from "next/link";
 import { Bitcoin, TrendingUp, Shield, Zap, ArrowRight } from "lucide-react";
+import { requirePageUser } from "@/lib/auth";
 
-export default function HomePage() {
+export default async function HomePage() {
+  await requirePageUser();
+
   return (
     <div className="min-h-screen bg-gray-950">
       <header className="border-b border-gray-800">
@@ -82,8 +85,8 @@ export default function HomePage() {
                 Secure by Design
               </h3>
               <p className="text-gray-400">
-                Your API keys are encrypted locally. Buy-only mode means your
-                Bitcoin is always safe.
+                Exchange credentials are encrypted before storage. The app exposes
+                buy workflows only and never adds sell or withdrawal controls.
               </p>
             </div>
           </div>

@@ -14,14 +14,17 @@ interface QuickBuyProps {
 }
 
 export function QuickBuy({ currentPrice, availableAUD, onBuy }: QuickBuyProps) {
-  const [amount, setAmount] = useState<number>(50);
+  const [amountDraft, setAmountDraft] = useState("50");
   const [isLoading, setIsLoading] = useState(false);
 
   const quickAmounts = [25, 50, 100, 250];
-  const estimatedBTC = amount / currentPrice;
+  const parsedAmount = amountDraft.trim() === "" ? null : Number(amountDraft);
+  const amount =
+    parsedAmount !== null && Number.isFinite(parsedAmount) ? parsedAmount : null;
+  const estimatedBTC = amount !== null && currentPrice > 0 ? amount / currentPrice : 0;
 
   const handleBuy = async () => {
-    if (amount <= 0 || amount > availableAUD) return;
+    if (amount === null || amount <= 0 || amount > availableAUD) return;
     setIsLoading(true);
     try {
       await onBuy(amount);
@@ -45,7 +48,7 @@ export function QuickBuy({ currentPrice, availableAUD, onBuy }: QuickBuyProps) {
               key={amt}
               variant={amount === amt ? "default" : "outline"}
               size="sm"
-              onClick={() => setAmount(amt)}
+              onClick={() => setAmountDraft(String(amt))}
             >
               ${amt}
             </Button>
@@ -55,8 +58,8 @@ export function QuickBuy({ currentPrice, availableAUD, onBuy }: QuickBuyProps) {
         <div className="space-y-2">
           <Input
             type="number"
-            value={amount}
-            onChange={(e) => setAmount(parseFloat(e.target.value) || 0)}
+            value={amountDraft}
+            onChange={(e) => setAmountDraft(e.target.value)}
             min={10}
             max={availableAUD}
             step={10}
@@ -70,7 +73,7 @@ export function QuickBuy({ currentPrice, availableAUD, onBuy }: QuickBuyProps) {
         <div className="rounded-lg bg-gray-800 p-3">
           <div className="flex justify-between text-sm">
             <span className="text-gray-400">You pay</span>
-            <span className="text-white">{formatAUD(amount)}</span>
+            <span className="text-white">{formatAUD(amount ?? 0)}</span>
           </div>
           <div className="flex justify-between text-sm mt-1">
             <span className="text-gray-400">You receive (est.)</span>
@@ -84,7 +87,9 @@ export function QuickBuy({ currentPrice, availableAUD, onBuy }: QuickBuyProps) {
 
         <Button
           onClick={handleBuy}
-          disabled={isLoading || amount <= 0 || amount > availableAUD}
+          disabled={
+            isLoading || amount === null || amount <= 0 || amount > availableAUD
+          }
           className="w-full"
         >
           {isLoading ? "Processing..." : `Buy Bitcoin`}

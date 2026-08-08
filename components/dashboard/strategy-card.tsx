@@ -62,6 +62,7 @@ interface StrategyCardProps {
   onConfigChange: (config: StrategyConfig) => void;
   onExecute: () => void;
   isExecuting?: boolean;
+  locked?: boolean;
   schedule?: StrategySchedule | null;
   marketData?: {
     price: number;
@@ -150,13 +151,13 @@ export function StrategyCard({
   onConfigChange,
   onExecute,
   isExecuting,
+  locked = false,
   schedule,
   marketData,
 }: StrategyCardProps) {
   const info = strategyInfo[type];
   const Icon = info.icon;
 
-  const [localConfig, setLocalConfig] = useState(config);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const emittedConfig = useRef<StrategyConfig | null>(null);
 
@@ -164,46 +165,50 @@ export function StrategyCard({
     if (config === emittedConfig.current) {
       return;
     }
-    setLocalConfig(config);
-    setDrafts({});
+
+    // An external hydration replaces stale raw drafts after the current render.
+    // User-originated changes keep their draft so cleared/partial money inputs do
+    // not snap back to a numeric value while they are being edited.
+    const timer = setTimeout(() => setDrafts({}), 0);
+    return () => clearTimeout(timer);
   }, [config]);
 
   const emit = (next: StrategyConfig) => {
     emittedConfig.current = next;
-    setLocalConfig(next);
     onConfigChange(next);
   };
 
   const handleChange = (key: string, value: number | string | boolean | object) => {
-    emit({ ...localConfig, [key]: value });
+    emit({ ...config, [key]: value });
   };
 
   const handleNumberChange = (key: NumericField, raw: string) => {
     setDrafts((prev) => ({ ...prev, [key]: raw }));
-    emit({ ...localConfig, [key]: parseNumericInput(raw) });
+    emit({ ...config, [key]: parseNumericInput(raw) });
   };
 
   const handleTierChange = (group: TierGroup, key: string, raw: string) => {
     setDrafts((prev) => ({ ...prev, [`${group}.${key}`]: raw }));
-    const current = (localConfig[group] ?? {}) as Record<string, number | undefined>;
+    const current = (config[group] ?? {}) as Record<string, number | undefined>;
     const nextGroup = { ...current, [key]: parseNumericInput(raw) };
-    emit({ ...localConfig, [group]: nextGroup } as StrategyConfig);
+    emit({ ...config, [group]: nextGroup } as StrategyConfig);
   };
 
   const numberValue = (key: NumericField): string =>
-    drafts[key] ?? toInputValue(localConfig[key]);
+    drafts[key] ?? toInputValue(config[key]);
 
   const tierValue = (group: TierGroup, key: string): string => {
-    const current = (localConfig[group] ?? {}) as Record<string, number | undefined>;
+    const current = (config[group] ?? {}) as Record<string, number | undefined>;
     return drafts[`${group}.${key}`] ?? toInputValue(current[key]);
   };
 
-  const effectiveAmount = localConfig[amountFieldByType[type]];
+  const effectiveAmount = config[amountFieldByType[type]];
   const hasSpendableAmount =
     typeof effectiveAmount === "number" && Number.isFinite(effectiveAmount) && effectiveAmount > 0;
 
   return (
-    <Card className={!localConfig.enabled ? "opacity-60" : ""}>
+    <fieldset disabled={locked} className="min-w-0 border-0 p-0">
+    <Card className={!config.enabled ? "opacity-60" : ""}>
       <CardHeader className="flex flex-row items-start justify-between space-y-0">
         <div className="flex items-center gap-3">
           <div className={`rounded-lg bg-gray-800 p-2 ${info.color}`}>
@@ -215,11 +220,18 @@ export function StrategyCard({
           </div>
         </div>
         <Switch
-          checked={localConfig.enabled}
+          checked={config.enabled}
           onCheckedChange={(checked) => handleChange("enabled", checked)}
+          disabled={locked}
         />
       </CardHeader>
       <CardContent className="space-y-4">
+        {locked && (
+          <div className="rounded-lg border border-yellow-800/50 bg-yellow-900/30 p-3 text-sm text-yellow-200">
+            Editing and manual execution are locked during the authenticated owner migration.
+            The displayed server schedule is unchanged.
+          </div>
+        )}
         {type === "dca" && (
           <>
             <div className="space-y-2">
@@ -235,11 +247,11 @@ export function StrategyCard({
             <div className="space-y-2">
               <Label>Frequency</Label>
               <select
-                value={localConfig.frequency ?? ""}
+                value={config.frequency ?? ""}
                 onChange={(e) => handleChange("frequency", e.target.value)}
                 className="w-full h-10 rounded-md border border-gray-700 bg-gray-800 px-3 text-sm text-gray-100"
               >
-                {!localConfig.frequency && <option value="">Not set</option>}
+                {!config.frequency && <option value="">Not set</option>}
                 <option value="daily">Daily</option>
                 <option value="weekly">Weekly</option>
                 <option value="monthly">Monthly</option>
@@ -263,11 +275,11 @@ export function StrategyCard({
             <div className="space-y-2">
               <Label>Frequency</Label>
               <select
-                value={localConfig.frequency ?? ""}
+                value={config.frequency ?? ""}
                 onChange={(e) => handleChange("frequency", e.target.value)}
                 className="w-full h-10 rounded-md border border-gray-700 bg-gray-800 px-3 text-sm text-gray-100"
               >
-                {!localConfig.frequency && <option value="">Not set</option>}
+                {!config.frequency && <option value="">Not set</option>}
                 <option value="daily">Daily</option>
                 <option value="weekly">Weekly</option>
                 <option value="monthly">Monthly</option>
@@ -316,7 +328,7 @@ export function StrategyCard({
                   }
                 >
                   {marketData.price < marketData.ma200
-                    ? `${((1 - marketData.price / marketData.ma200) * 100).toFixed(1)}% below MA - ${multiplierLabel(localConfig.multiplierBelow200MA)} multiplier active!`
+                    ? `${((1 - marketData.price / marketData.ma200) * 100).toFixed(1)}% below MA - ${multiplierLabel(config.multiplierBelow200MA)} multiplier active!`
                     : "Above MA - Using base amount"}
                 </p>
               </div>
@@ -483,13 +495,13 @@ export function StrategyCard({
                   }
                 >
                   {marketData.drawdownPercent >= 70
-                    ? `Deep capitulation - ${multiplierLabel(localConfig.drawdownTiers?.down70)} multiplier active!`
+                    ? `Deep capitulation - ${multiplierLabel(config.drawdownTiers?.down70)} multiplier active!`
                     : marketData.drawdownPercent >= 50
-                    ? `Major drawdown - ${multiplierLabel(localConfig.drawdownTiers?.down50)} multiplier active`
+                    ? `Major drawdown - ${multiplierLabel(config.drawdownTiers?.down50)} multiplier active`
                     : marketData.drawdownPercent >= 30
-                    ? `Correction - ${multiplierLabel(localConfig.drawdownTiers?.down30)} multiplier active`
+                    ? `Correction - ${multiplierLabel(config.drawdownTiers?.down30)} multiplier active`
                     : marketData.drawdownPercent >= 15
-                    ? `Mild dip - ${multiplierLabel(localConfig.drawdownTiers?.down15)} multiplier active`
+                    ? `Mild dip - ${multiplierLabel(config.drawdownTiers?.down15)} multiplier active`
                     : "Near all-time high - Using base amount"}
                 </p>
               </div>
@@ -556,9 +568,9 @@ export function StrategyCard({
                   }
                 >
                   {marketData.vol30 >= 0.8
-                    ? `High turbulence - ${multiplierLabel(localConfig.volTiers?.above80)} multiplier active!`
+                    ? `High turbulence - ${multiplierLabel(config.volTiers?.above80)} multiplier active!`
                     : marketData.vol30 >= 0.6
-                    ? `Elevated turbulence - ${multiplierLabel(localConfig.volTiers?.above60)} multiplier active`
+                    ? `Elevated turbulence - ${multiplierLabel(config.volTiers?.above60)} multiplier active`
                     : "Calm market - Using base amount"}
                 </p>
               </div>
@@ -566,7 +578,7 @@ export function StrategyCard({
           </>
         )}
 
-        {localConfig.enabled && !hasSpendableAmount && (
+        {config.enabled && !hasSpendableAmount && (
           <p className="text-sm text-amber-500">
             This strategy is enabled but its amount is{" "}
             {typeof effectiveAmount === "number" && Number.isFinite(effectiveAmount)
@@ -599,12 +611,13 @@ export function StrategyCard({
 
         <Button
           onClick={onExecute}
-          disabled={!localConfig.enabled || isExecuting}
+          disabled={locked || !config.enabled || isExecuting}
           className="w-full"
         >
           {isExecuting ? "Executing..." : "Execute Now"}
         </Button>
       </CardContent>
     </Card>
+    </fieldset>
   );
 }

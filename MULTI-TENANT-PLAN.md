@@ -1,28 +1,63 @@
 # Multi-Tenant & Security Roadmap
 
-**Status:** Phase 0 not started. App is live, single-user, and has an open unauthenticated vulnerability.
+**Status:** The isolated Phase 0 write-lockdown hotfix is deployed. The combined Phase 1 auth and
+additive Phase 2 foundation are implemented, generated and verified locally, but are not deployed.
+WorkOS production is active and fully configured; all Vercel/Convex auth variables and the exact
+owner allowlist are installed, while the owner remains inactive pending dashboard-team MFA and the
+reviewed deployment. Bitaroo replacement-key persistence/revocation, encryption-key rotation and
+production acceptance checks remain. Phase 3 adoption is still held until 2 September.
 **Last updated:** 2026-08-08
 **Owner decision on scope:** build multi-tenant, ship **invite-only**, never open public signup.
 
 > **How to use this file.** Each phase is independently shippable and leaves the app in a safe state.
 > Work top to bottom, tick the boxes, and update the Status line above. Section 3 records decisions
-> that are already made — do not re-litigate them without new information. Section 8 is what stays
+> that are already made — do not re-litigate them without new information. Section 10 is what stays
 > risky no matter what, and is the reason the invite list is permanent rather than a launch phase.
 >
 > Read `agents.md` first. Its Safety Invariants are load-bearing on the money path and every phase
 > below is written to preserve them.
+
+> **Current working-tree deployment warning (2026-08-08):** this episode deliberately stages more
+> than the independently deployable Phase 0 patch. Do not deploy it until the WorkOS/Vercel and
+> Convex environment items in Phase 1 are complete. Deploy Convex schema/functions first and Next.js
+> second. If rollback is required, roll Next.js back first, then Convex; the new Next executor omits
+> tenant fields required by the old execution-report endpoint.
+
+### Mandatory episode review
+
+Every implementation episode and every phase ends with an independent review before deployment:
+
+1. Have a fresh reviewer inspect the complete diff against this plan and all six Safety Invariants.
+2. Resolve every critical/high finding; do not defer a money-path or tenant-isolation finding.
+3. Run focused tests, `bun test`, root TypeScript, Convex TypeScript, lint and `bun run build`.
+4. Confirm the diff did not add sell/withdraw capability, a second scheduler, an order retry, a
+   falsy money fallback, a fee-blind balance check, or secret logging.
+5. For a production phase, compare the captured schedule fields before/after using read-only
+   queries. Never use a valid-secret `/api/cron` call as a smoke test.
+
+Record the review result in §11. A phase is not complete merely because its code was written.
 
 ---
 
 ## 1. Current state (verified 2026-08-08)
 
 - Next.js 16.3 on Vercel (`btc-stacker.vercel.app`, Hobby) + Convex prod `hearty-warbler-142`. Bun.
-- **One** production user: 6 `strategies` rows, 6 `scheduledJobs` rows, 1 `athState` row, 0 purchases.
+- **One** production user: 6 `strategies` rows, 6 `scheduledJobs` rows, 1 `athState` row, and 4
+  filled purchase rows (2 DCA, 2 manual) in the 2026-08-08 read-only backup. All four purchases
+  predate the production lockdown deployment.
 - Enabled schedule: **DCA $90 AUD monthly**, cron `0 9 1 * *`, next run **2026-09-01 09:00 UTC**
-  (claimed at 09:17 by the hourly Convex cron). Exchange balance was **$98.85 AUD**; a $90 buy needs
-  **$90.62** including the taker fee, leaving ~$8. **The October run will fail unless topped up.**
-- No `middleware.ts`, no `proxy.ts`, no auth library anywhere. `app/dashboard/*` renders to anonymous
-  requests (verified: `/dashboard/settings` → 200 with the API-key form).
+  (claimed at 09:17 by the hourly Convex cron). A read-only authenticated balance check on
+  2026-08-08 found only **$0.05 AUD available**; a $90 buy needs about **$90.62** including the taker
+  fee and safety margin. **The 1 September run will fail unless at least ~$90.57 AUD is deposited
+  before then.** No balance-changing action was taken during this episode.
+- The production hotfix now returns 405 for the five unauthenticated credential/order/strategy
+  write methods. Health remains 200 and cron remains bearer-protected; no Convex function or
+  scheduled row was changed by that deployment. Dashboard pages remain public until the reviewed
+  combined auth release is configured and deployed.
+- The local working tree now has AuthKit page/API enforcement and exact stable-ID authorization.
+  Its production variables are configured fail-closed for exactly one inactive WorkOS user; the
+  current hotfix remains live until the independent release review and dashboard-team MFA gate are
+  complete.
 
 ### 1.1 The open vulnerability
 
@@ -50,9 +85,10 @@ Non-technical, cheap, and genuinely blocking. No architecture substitutes for th
 - [ ] **Read Bitaroo's terms** on sharing API keys with a third-party service. If prohibited, stop —
       users would have no recourse against Bitaroo after an incident.
 - [ ] **Confirm a trade-only, withdrawal-disabled key can be issued** in the Bitaroo UI. This could
-      not be verified externally, and the app *cannot* verify it: there is no scopes/introspection
-      endpoint, and `CreateOrderParams` still accepts `side: "sell"`. If withdrawal cannot be
-      disabled, do not accept anyone else's key.
+      not be verified externally, and the app *cannot* verify key scope because there is no
+      scopes/introspection endpoint. The order client now rejects sells at both the TypeScript and
+      runtime boundaries, but that cannot stop a leaked key being used outside this app. If
+      withdrawal cannot be disabled, do not accept anyone else's key.
 - [ ] **Get a lawyer's view on AUSTRAC item 50A** (see §8). One conversation.
 - [ ] **Email Bitaroo** about rate limits: measured ~180 requests/60s, undocumented, and it is
       unclear whether the bucket is per-IP or per-key. Vercel and Convex egress from shared IP
@@ -108,11 +144,13 @@ app has zero browser→Convex connection today (no `ConvexReactClient` usage any
 `app/api/cron/route.ts` imports none of these routes, so scheduled execution is unaffected.
 Cost: UI key-saving, quick-buy and strategy editing stop working until Phase 2.
 
-- [ ] Return **405** from `POST /api/settings`, `POST` + `DELETE /api/bitaroo/orders`,
+- [x] Return **405** from `POST /api/settings`, `POST` + `DELETE /api/bitaroo/orders`,
       `POST /api/strategies/sync`, `POST /api/strategies/execute`.
-- [ ] Make the `X-Encrypted-Api-Key` header **required** on `GET /api/bitaroo/market` (today it is
+- [x] Make the `X-Encrypted-Api-Key` header **required** on `GET /api/bitaroo/market` (today it is
       optional, so that route is anonymous-callable).
-- [ ] **Do not** touch `/keys/upsert` — `app/api/cron/route.ts` uses it to write back rotated
+- [x] Update both dashboard market callers to send the existing encrypted header and process a
+      rotated response. Without this, the header change breaks all market cards.
+- [x] **Do not** touch `/keys/upsert` — `app/api/cron/route.ts` uses it to write back rotated
       ciphertext.
 
 ### 4.1 Assume compromise — rotate everything
@@ -120,12 +158,24 @@ Cost: UI key-saving, quick-buy and strategy editing stop working until Phase 2.
 The endpoint served unauthenticated credential-overwrite from a public URL. Logs cannot tell you
 whether it was used.
 
-- [ ] Revoke and reissue the **Bitaroo API key**.
-- [ ] Rotate `CRON_SECRET` on Vercel **and** `bunx convex env set --prod CRON_SECRET <new>`.
+- [ ] Create the replacement **Bitaroo API key while the old key still works**, then use an
+      owner-only local reseal/upsert command to validate and persist its split ciphertext. The
+      guarded command is `bun run credentials:install-legacy -- --apply`; provide its
+      `ROTATION_BITAROO_*` inputs and acknowledgement through the environment, never command-line
+      arguments. Confirm Convex accepted the write before revoking the old key. The disabled
+      settings route is no longer a way to install the replacement.
+- [ ] Revoke the old **Bitaroo API key** only after the replacement is persisted.
+- [x] Rotate `CRON_SECRET` on Vercel **and** `bunx convex env set --prod CRON_SECRET <new>`.
+      Completed together on 2026-08-08, recorded in macOS Keychain, and verified by equality checks
+      without printing the value. The reviewed hotfix was redeployed so its runtime picked up the
+      new value; all five 405 probes, health 200 and unauthenticated cron 401 were rechecked.
 - [ ] Rotate `ENCRYPTION_KEY` via the key ring the code already supports:
       `ENCRYPTION_KEYS={"k1":"<old>","k2":"<new>"}` + `ENCRYPTION_PRIMARY_KEY_ID=k2`.
       `rotateCiphertextIfNeeded()` re-encrypts on the next cron read. Drop `k1` only after a
       successful cycle. **Record both values in a password manager first.**
+- [ ] Accept that existing browser ciphertext becomes unusable when the old Bitaroo key and `k1`
+      are retired. Do not print or export a replacement browser bearer; keep user-facing exchange
+      reads unavailable until server-side credentials ship.
 - [ ] Diff `strategies` and `scheduledJobs` against what you believe you configured — those rows were
       anonymously writable.
 
@@ -137,9 +187,19 @@ bunx convex run --prod users:getFirst '{}'                         # capture leg
 bunx convex run --prod scheduledJobs:list '{"userId":"<legacy>"}'  # capture all 6 nextRun values
 ```
 
-- [ ] Paste the 6 `nextRun` values here — Phase 3 must reproduce them byte-for-byte:
+The read-only 2026-08-08 snapshot was downloaded to
+`/Users/deborahmangan/Desktop/Prototypes/dev/bk-backups/btc-stacker-prod-2026-08-08.zip` with mode
+0600. It contains production data (including encrypted credential fields) and must not be committed
+or shared.
+
+- [x] Paste the 6 `nextRun` values here — Phase 3 must reproduce them byte-for-byte:
       ```
-      (record them here)
+      jd70scpjabfxcqh8p4dp9mr88n8c0qgx  1786093200000  disabled  0 9 * * *
+      jd721zdqx2mwpd7t2v5x6vfhd98c1jta  1786093200000  disabled  0 9 * * *
+      jd76et9edeprvzpa3qkx4sybts8c0ekn  1786093200000  disabled  0 9 * * *
+      jd7azxxy0myw9vd0gabcw3z51s8c1m13  1786093200000  disabled  0 9 * * *
+      jd7bjzv6ch6jjf8jgw0jxc43618c1maf  1786352400000  disabled  0 9 * * 1
+      jd7c17wf03r6j5s17h7gdamr6x8c0yjx  1788253200000  enabled   0 9 1 * *
       ```
 
 ---
@@ -148,85 +208,154 @@ bunx convex run --prod scheduledJobs:list '{"userId":"<legacy>"}'  # capture all
 
 Safe to run before 1 September; does not touch the cron path.
 
-- [ ] `bun add @workos-inc/authkit-nextjs @workos-inc/node`
-- [ ] Vercel env: `WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, `WORKOS_COOKIE_PASSWORD` (≥32 chars),
-      `NEXT_PUBLIC_WORKOS_REDIRECT_URI`, `WORKOS_COOKIE_SAMESITE=strict`
-- [ ] Convex env: `bunx convex env set --prod WORKOS_CLIENT_ID client_...`
-- [ ] New: `proxy.ts`, `convex/auth.config.ts`, `app/callback/route.ts`
-      (`export const GET = handleAuth()` — **nothing works without it**, and the redirect URI must be
-      registered exactly in the WorkOS dashboard), `app/login/page.tsx`, sign-out route, `lib/auth.ts`.
-- [ ] Call `requireUser()` **inside every route handler and dashboard page**. Do not rely on
-      `proxy.ts` alone — Next.js docs warn a matcher change can silently remove coverage.
-- [ ] Turn on **MFA** in WorkOS Dashboard → Authentication, and turn on MFA on **your own WorkOS
-      account** — it is now the master key to every user's exchange credentials.
-- [ ] **Restrict signup to your own email at the IdP** before the login page goes live.
-- [ ] Verify `convex/auth.config.ts` against a real token: decode it and keep only the provider entry
-      whose `iss`/`aud` matches. An entry without `applicationID` accepts any token from that issuer.
-- [ ] Add a `lastTriggerAt` / `lastError` heartbeat row written by `cronTrigger` — today it swallows
-      everything into `console.error`, so an auth mistake could silently stop DCA for weeks.
+> **External setup status (2026-08-08):** WorkOS production is active. The production application
+> has the exact callback/home/sign-in/sign-out URLs, required application MFA, disabled signup,
+> consent, SSO, passkeys, magic auth and impersonation, 5-minute access tokens, 4-hour maximum
+> sessions, 10-minute inactivity, a 16-character/zxcvbn-4/compromised-password/history-5 policy,
+> and JWT `aud` matching `client_01KZFY5DSC10CRW0C35V9KCSF4`. The sole production user
+> `user_01KZG3M3H6FJ082ZQCVR8K5TRA` is inactive and exactly allowlisted. Dashboard-account MFA
+> enrollment and the first real-token claim check remain.
+
+- [x] `bun add @workos-inc/authkit-nextjs@4.3.1 @workos-inc/node@10.9.0`
+- [x] Vercel env: `WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, `WORKOS_COOKIE_PASSWORD` (≥32 chars),
+      `NEXT_PUBLIC_WORKOS_REDIRECT_URI`, `WORKOS_COOKIE_SAMESITE=strict`, and an exact
+      `WORKOS_ALLOWED_USER_IDS` allowlist. Keep the cookie host-only; configure short access-token,
+      maximum-session and inactivity limits in WorkOS for this real-money UI. The cookie password
+      API key and cookie password are stored in macOS Keychain. All six values are scoped to
+      Vercel Production; the production API key is not present in Preview.
+- [x] Set/verify the Vercel runtime is Node 22.x. AuthKit 4.3.1 requires Node ≥22.11; `package.json`
+      now selects Vercel's 22.x line rather than relying on an older project default.
+- [x] Convex env: `WORKOS_CLIENT_ID=client_01KZFY5DSC10CRW0C35V9KCSF4` on production
+      deployment `hearty-warbler-142`.
+- [x] Code staged locally: `proxy.ts` using the Next 16 `authkitProxy()` API; `app/callback/route.ts` using
+      `handleAuth({ returnPathname: "/dashboard" })`; a documented sign-in **route handler** using
+      `getSignInUrl()`; sign-out; and `lib/auth.ts`. Register callback, sign-in and sign-out URLs
+      exactly in WorkOS. A login page alone is not a sign-in endpoint.
+- [x] Code staged locally: add the current Convex/WorkOS `customJwt` config, not a generic OIDC provider: WorkOS exposes
+      its JWKS at `/sso/jwks/<clientId>` rather than OIDC discovery. Start from Convex's documented
+      two-provider compatibility config, inspect a real token locally without logging it, and retain
+      only the matching issuer when safe. The legacy provider without `applicationID` is
+      client-isolated because its exact issuer contains the client ID.
+- [x] Code staged locally: call the auth helper **inside every user-facing route handler and every dashboard page**. API
+      handlers return JSON 401/403; page wrappers may redirect. `proxy.ts` is defense in depth only.
+      Explicit exceptions: callback/sign-in/sign-out, health, and `/api/cron` (which keeps bearer
+      `CRON_SECRET` authentication). The proxy matcher excludes cron and health entirely so broken
+      AuthKit configuration cannot interrupt scheduled execution; other APIs retain route-level
+      checks and JSON/405 semantics.
+- [ ] Application MFA is required; finish MFA enrollment on **your own WorkOS dashboard team
+      account** — it is now a master key. SSO and passkeys are disabled.
+- [x] Provision the owner, record the stable WorkOS user ID, set the application-side exact-ID
+      allowlist, then disable Sign Up in the WorkOS environment **before** production login is live.
+      Application-wide invitations are not email-bound, so invitations are not the allowlist. The
+      sole owner remains inactive until the reviewed deployment is live.
+- [x] Add billing information required to activate the WorkOS production environment even while
+      usage remains inside the free tier.
+- [ ] Confirm the undocumented MFA recovery procedure with WorkOS and write it down before storing
+      anyone else's credential.
+- [x] Code staged locally: add a transport/executor heartbeat row written by `cronTrigger`, including
+      failed-job and budget-exhaustion state. Older overlapping invocations cannot overwrite a newer
+      heartbeat. This replaces reliance on transient `console.error` output.
 
 ---
 
-## 6. Phase 2 — Server-side credentials. ~1 week. Still single-user.
+## 6. Phase 2 — Additive tenancy foundation. ~1 week. Still single-user and UI-locked.
 
 Additive schema only (new optional fields and empty tables always validate; a required field on an
 existing row **fails the push**).
 
-- [ ] Schema: `exchangeCredentials` table; optional `workosUserId` / `email` / `tradingEnabled` on
-      `users`; `strategies.by_user_and_type`; `purchases.by_user_and_attempt_key`;
-      `athState.market` as optional.
-- [ ] Add `POST /keys/for-user`; rewrite `/keys/upsert` to take an explicit `userId`.
-- [ ] Teach `claimDue` to **dual-read**: prefer `exchangeCredentials`, fall back to the legacy
+- [x] Code staged locally: schema adds an `exchangeCredentials` table; makes the legacy `users.encryptedApiKey` /
+      `encryptedApiSecret` fields optional; add stable `workosUserId` (or token identifier), email
+      and `tradingEnabled`; add identity/credential indexes, `strategies.by_user_and_type`,
+      `purchases.by_user_and_attempt_key`, and optional `athState.market`. New users default to
+      `tradingEnabled: false`; undefined is accepted only for the one legacy row during migration.
+- [x] Keep credential saving, strategy writes and manual buying locked. They cannot be safely
+      re-enabled until the WorkOS identity has been adopted; auth alone is not a mapping to legacy
+      data.
+- [x] Code staged locally: add an explicit-user credential read endpoint for the executor and a separate compare-and-swap
+      rotation write. Do not change the old `/keys/upsert` contract until every overlapping deployed
+      executor understands the new shape.
+- [x] Code staged locally: teach `claimDue` to **dual-read**: prefer `exchangeCredentials`, fall back to the legacy
       `users` row. **This ordering is load-bearing** — if `job.userId` is re-pointed before this
       ships, the executor hits the `!fullApiKey` branch, returns `rearmable: false`, and **trading
-      stops silently with no retry**.
-- [ ] Delete the bearer-token model in one change:
+      stops silently with no retry**. Fall back only when the new row is absent, never when it exists
+      but is corrupt, incomplete, disabled or undecryptable.
+- [x] Code staged locally: harden execution reporting now, before migration: require `jobId`; in one internal mutation
+      load the job, verify `attemptKey === lastAttemptKey`, verify strategy ownership, derive tenant
+      IDs, upsert the purchase and update job/strategy outcome. The HTTP body does not supply trusted
+      `userId`/`strategyId` values. Finalized attempts cannot re-arm, an existing purchase blocks
+      re-arm, order identity is immutable, and fill status refinement is monotonic.
+- [x] Code staged locally: add AAD-bound v2 encryption using `userId`, credential ID and a distinct field purpose. Cron
+      rotation uses compare-and-swap so an old ciphertext cannot overwrite a newly saved key.
+- [ ] Keep the browser bearer-token model in place but functionally locked until the owner migration
+      is complete. Its removal and UI re-enable happen together after adoption:
       - `lib/crypto.ts` — `decryptApiKeyHeader()` entirely, plus the 3-part brute-force loop that
         tries every ring key (it defeats key retirement).
       - All 8 request-side reads and 11 response-side sets of `X-Encrypted-Api-Key[-Rotated]`.
       - `app/api/settings/route.ts` — the whole `action:"test"` branch and the
         `encrypted*` fields from the `save` response.
       - Every `localStorage` credential site across the 4 dashboard pages.
-- [ ] Re-enable key-saving and quick-buy behind `requireUser()`.
-- [ ] Rewrite `app/dashboard/settings/page.tsx` — "*Keys are stored locally in your browser, never
-      sent to external servers*" is **false today** and false in a different way after this change.
-- [ ] Ship the `next.config.ts` header fix and a CSP.
+- [x] Correct the false credential-storage claim in the staged settings UI.
+- [x] Correct the same false claim on the landing page.
+- [x] Code staged locally: ship the `next.config.ts` header fix and a CSP. Production omits
+      development `unsafe-eval`/WebSocket allowances; HSTS is production-only.
 
 ---
 
-## 7. Phase 3 — Migrate the production user. One transaction, from the CLI.
+## 7. Phase 3 — Stage and adopt the production user.
 
 > **Hold until 2 September.** This is the only phase that touches the rows the 1 September buy
 > depends on, and there is exactly one of that buy.
 
+> **Snapshot rule:** §4.2 is the historical baseline, not the adoption input. The 1 September claim
+> normally advances the enabled monthly job to October even when the balance check prevents a buy.
+> After that execution is fully finalized, capture a fresh read-only snapshot, reconcile every
+> permitted change against §4.2, and pass the fresh values to adoption. Adoption fails closed while
+> any `lastAttemptKey` lacks `lastAttemptFinalizedAt`; its regression test exercises the real claim
+> and report mutations before proving every post-claim field is preserved.
+
 - [ ] Sign in once via WorkOS so `ensureForIdentity` inserts a **new, separate** `users` row.
-- [ ] Run `convex/admin.ts:adoptLegacyUser` as an `internalMutation` from the CLI (zero network
-      attack surface). It must, in one transaction: copy the ciphertext into `exchangeCredentials`,
-      re-point `strategies` / `scheduledJobs` / `purchases` to the new `userId`, and delete the
-      legacy row — **aborting** if the counts are not 6 and 6.
-- [ ] `nextRun`, `cronExpression`, `enabled` and `lastAttemptKey` must **never** be touched. Those
-      four fields are the entire definition of the scheduled buy.
-- [ ] On Vercel, run a one-off script to re-seal the credential with AAD under the new
-      `userId`/`credId` (needs `ENCRYPTION_KEY`, so it cannot happen inside Convex).
+- [ ] While jobs still point at the legacy row, use the implemented guarded `credentials:stage-tenant`
+      command to stage an `exchangeCredentials` row for the new user,
+      reseal both fields with v2 AAD on the Vercel side, and read/decrypt-verify it. Mark it verified
+      only after that succeeds. This avoids deleting the only usable credential before resealing.
+- [ ] Run the implemented and behavior-tested `convex/admin.ts:adoptLegacyUser` as an
+      `internalMutation` from the CLI (zero network
+      attack surface). It must, in one transaction: require the verified v2 credential; require an
+      empty destination; verify every job belongs to one of the six strategies; re-point strategies,
+      scheduled jobs and purchases; and delete the legacy row — **aborting** unless the strategy and
+      job counts are exactly 6 and 6.
+- [ ] The adoption mutation may patch **only `userId`** on a scheduled job. `nextRun`,
+      `cronExpression`, `enabled`, `lastAttemptKey`, `lastAttemptFinalizedAt`, `lastRun`, error and
+      re-arm fields must all remain byte-for-byte unchanged.
 - [ ] Verify with a read-only `admin:preflight` query: 6 jobs on the new id, an
-      `exchangeCredentials` row exists, and **`nextRun` matches §4.2 byte-for-byte**.
+      `exchangeCredentials` row exists, and every schedule field matches the fresh immediately
+      pre-adoption snapshot byte-for-byte.
+- [ ] Treat Phase 3 as **forward-fix-only**. Take a fresh immediately-pre-adoption export, but never
+      restore §4.2 wholesale: doing so after 1 September could restore that monthly job as due and
+      cause a duplicate purchase. A rollback must preserve every current claim/attempt/schedule
+      field and reverse only the tenant mapping; until a reverse migration is implemented and
+      tested, do not roll back Convex past Phase 3.
 - [ ] Exercise the live path with `dryRun: true`.
       **Do NOT** verify with `bunx convex run --prod cronTrigger:run '{}'` — it places real orders.
 
 ---
 
-## 8. Phase 4+ — Tenancy, then invites
+## 8. Phase 4+ — Tenant APIs, browser-bearer removal, then invites
 
 - [ ] Delete `getFirst` and all five call sites in `convex/http.ts` (lines ~284, 340, 435, 500, 561).
 - [ ] Move user-facing reads/writes to **public `ctx.auth`-guarded Convex functions**, called from
-      route handlers via `ConvexHttpClient.setAuth(accessToken)`. Delete `/strategies/config`,
+      route handlers via a fresh per-request `ConvexHttpClient` authenticated with the access token.
+      Never share this stateful client between requests. Delete `/strategies/config`,
       `/strategies/sync`, `/purchases/list`, `/purchases/record` from `convex/http.ts`.
-- [ ] Harden `/cron/record-execution`: require `jobId`, load the job, **derive `userId`/`strategyId`
-      from it**, and reject when `attemptKey !== job.lastAttemptKey`.
+- [ ] Every public function checks `ctx.auth`, derives its user from the stable WorkOS subject, and
+      separately verifies ownership of any supplied document ID. Authenticated is not authorized.
+- [ ] Remove all browser ciphertext/header/localStorage behavior and only now re-enable authenticated
+      credential saving, server-side exchange reads, strategy writes, dry-run and quick-buy.
 - [ ] Add an ESLint `no-restricted-imports` rule banning raw `query`/`mutation` imports so new public
       functions fail closed rather than shipping unguarded.
 - [ ] Server-side abuse limits: min/max amount, max strategies per user, max frequency, and cap
-      `slippagePercent` at 1–2% (today `/api/bitaroo/orders` allows up to 10).
+      `slippagePercent` at 1–2% (today `/api/bitaroo/orders` allows up to 10). Cap the **final computed
+      order**, not only the base amount, and derive cron expressions from allowlisted frequencies.
 - [ ] Per-user audit log of every credential use.
 - [ ] Documented incident-response and key-revocation plan, plus terms/disclaimer.
 - [ ] Only then: invite person #2, after §2 gates are all ticked.
@@ -286,3 +415,129 @@ Two costs not on the table:
 - **The shared 45s executor budget fails silently.** A slow tenant defers everyone behind them, and a
   job that overruns loses its buy with no error anywhere. Add the heartbeat.
 - **Assume the current secrets are burned** until §4.1 is done.
+
+---
+
+## 11. Episode review log
+
+### 2026-08-08 — Production auth configuration and final release review
+
+**Production auth:** billing activated the WorkOS production environment. The exact production
+URLs, session limits, password policy, required application MFA, disabled signup/SSO/consent/
+passkeys/magic-auth/impersonation and JWT audience were verified in the dashboard. A production API
+key was stored only in macOS Keychain and Vercel Production. All six Vercel auth variables and the
+matching Convex production client ID are configured. The sole owner
+`user_01KZG3M3H6FJ082ZQCVR8K5TRA` is exactly allowlisted and remains inactive pending the reviewed
+deployment and dashboard-team MFA.
+
+**Mandatory independent reviews:** three delegated reviewers rechecked authentication, every money
+invariant, tenancy/adoption and rolling-deployment compatibility. Review caught and fixed a React
+state-in-effect lint error, a stale Phase 3 snapshot/rollback runbook, and a delayed legacy key-
+rotation/adoption race. The definitive rotation fix is exact-user/two-ciphertext CAS; the rolling
+`/keys/upsert` compatibility path resolves/creates/updates only inside one Convex mutation and can
+never select a WorkOS identity. Adoption rejects unfinalized attempts, and a real claim/report test
+proves a fresh finalized post-September snapshot is preserved byte-for-byte. Final follow-up reviews
+reported no remaining P0–P2 code finding.
+
+**Verification:** `bun test` **267 passed / 0 failed / 736 assertions**; ESLint passed with no
+warning; root and Convex TypeScript passed; `bun run build` passed all 22 routes; and
+`git diff --check` passed. The pre-release read-only production schedule still matched all six §4.2
+rows exactly. All six historical jobs had neither an attempt key nor a finalization marker. No valid-
+secret cron, claim mutation, order request, schedule write or balance-changing action was used.
+
+**Remaining external gates:** finish WorkOS dashboard-team MFA, deploy inactive Convex-first then
+Next, activate the owner, locally verify one real token without logging it, and complete read-only
+acceptance. The stored legacy Bitaroo credential still passes a read-only balance request, which
+does not prove the reported replacement is installed or the superseded key is revoked; revoke
+nothing until the replacement identifier is matched and persisted. Encryption-key rotation also
+remains. Phase 3 stays prohibited until 2 September and must use a fresh finalized post-run snapshot.
+
+### 2026-08-08 — Production lockdown plus integrated auth/tenancy release candidate
+
+**Production containment:** an isolated four-route hotfix was built and independently reviewed,
+then deployed to `btc-stacker.vercel.app`. `POST /api/settings`, `POST`/`DELETE
+/api/bitaroo/orders`, `POST /api/strategies/sync` and `POST /api/strategies/execute` all return 405
+with `Allow`; `/api/health` remains 200 and an unauthenticated `/api/cron` remains 401. The hotfix
+did not include or deploy Convex code, invoke cron, claim a job, change a schedule, or call Bitaroo.
+`CRON_SECRET` was then rotated in Convex and Vercel, the same reviewed hotfix was redeployed on the
+Node 22 runtime, and the two vendor values were compared to the Keychain record without disclosure.
+
+**Integrated implementation:** AuthKit route/page enforcement, exact-one stable owner authorization,
+the additive tenancy schema, identity provisioning, dual-read credential precedence, AAD-bound v2
+credential encryption, compare-and-swap rotation, atomic reporting, heartbeat state, guarded
+credential staging, and an exact-snapshot/transactional legacy adoption command are staged locally.
+Ciphertext rotation is bounded housekeeping that runs only after execution and final reporting; it
+cannot consume an already-claimed buy. New tenant execution requires explicit
+`tradingEnabled: true`; undefined remains compatible only with the legacy credential path. The
+Bitaroo creation client now rejects sells at both its type and runtime boundaries.
+
+**Independent episode reviews:** three delegated reviewers covered authentication/CSP,
+tenancy/adoption/credential execution, and the complete financial-safety/UI diff. Their findings
+were fixed and re-reviewed: optional key rotation no longer gates execution; undefined tenant
+permission fails closed; multiple owner IDs fail closed; browser credential removal cannot be
+mistaken for disabling scheduled purchases; all locked writes are visibly disabled; and Quick Buy
+keeps a raw money draft. Follow-up reviews reported no remaining P0-P2 implementation finding.
+
+**Verification:** `bun test` **263 passed / 0 failed** after the final buy-only regression was added;
+root and Convex TypeScript passed; `bun run build` passed all 22 routes; generated Convex bindings
+were regenerated successfully against the development deployment; and `git diff --check` passed.
+ESLint again produced no output for over one minute and was stopped with exit 130 under the known
+tooling guidance, so lint cleanliness is not claimed.
+
+**External configuration completed at that checkpoint:** WorkOS staging URLs, required application
+MFA, disabled signup/SSO/passkeys/magic auth/impersonation, session limits, password policy and JWT
+audience were configured. The Vercel project runtime was 22.x. Development Convex had the staging
+client ID and fresh generated bindings. The newer entry above records production activation.
+
+**Remaining production blockers at that checkpoint:** owner WorkOS team-account MFA and invitation
+acceptance; production activation/billing and auth variables; one real-token check; Bitaroo/cron/
+encryption rotation; and read-only acceptance. The newer entry above supersedes this list. Phase 3
+row adoption remains prohibited until 2 September so the 1 September buy cannot be disturbed.
+
+### 2026-08-08 — Phase 0 plus auth/reporting prerequisites (local only)
+
+**Independent review:** three delegated reviewers separately covered Phase 0/functionality, AuthKit
+and route isolation, and the Convex tenancy/money path. Their critical/high findings were resolved
+before this entry: the misplaced `finalize` type, AuthKit intercepting cron/API semantics, attempts
+remaining re-armable after a purchase, and invalid job/strategy relationships becoming invisible.
+Follow-up medium findings were also fixed: immutable order IDs, monotonic purchase status,
+idempotent reporting-only retries, stale heartbeat suppression, fail-closed executor-response
+validation, failed-job/budget health, exact
+cron/health matcher boundaries, exhaustive API-route security classification, and false UI copy.
+
+**Safety result:** no sell/withdraw workflow, second scheduler, ambiguous order retry, falsy money
+fallback, fee-blind balance check, or secret logging was introduced. The Bitaroo order POST is still
+at-most-once; only the idempotent Convex execution report has a bounded retry. No production cron,
+claim mutation, credential write, order, or other real-money probe was run.
+
+**Verification:** `bun test` **224 passed / 0 failed**; root and Convex TypeScript passed;
+`bun run build` passed all 22 routes; Next's matcher utility verified cron/health exclusion and API/
+dashboard inclusion; `git diff --check` passed. ESLint remained at 0% CPU without output for over a
+minute and was stopped with exit 130 under the repository's known-tooling guidance, so lint
+cleanliness is not claimed. After explicit approval, `convex-test` 0.0.55 was added and now executes
+the real claim/report mutations against its in-memory Convex implementation in 13 behavioral cases:
+claim finalization reset, atomic combined writes, finalization, stale attempts, allowed/rejected/
+capped re-arm, immutable order identity, monotonic status, invalid ownership, cross-tenant rejection
+and conflicting-input zero-write behavior. Pure transition and structural safety tests remain as
+defense in depth. A follow-up independent money-path review reran the combined behavioral/helper
+suite (23 tests, 71 assertions) and reported no remaining P0–P2 harness findings.
+
+**Release blockers:** this combined working tree is not deployable as the standalone Phase 0 patch.
+Complete the unchecked WorkOS/MFA/signup/environment gates first. `bunx convex codegen` is blocked
+until the development Convex deployment has `WORKOS_CLIENT_ID`; `_generated/api.d.ts` was updated
+consistently for local/CI type-checking, but codegen must be rerun after that environment is
+configured. Deployment order is Convex first, then Next; rollback order is Next first, then Convex.
+Secret rotation and the §4.2 read-only schedule capture are still mandatory.
+
+**Primary research checked this episode:** [WorkOS AuthKit Next.js SDK](https://workos.com/docs/sdks/authkit-nextjs),
+[invite-only signup](https://workos.com/docs/authkit/invite-only-signup),
+[sessions](https://workos.com/docs/authkit/sessions),
+[Convex WorkOS configuration](https://docs.convex.dev/auth/authkit/),
+[Convex custom JWTs](https://docs.convex.dev/auth/advanced/custom-jwt),
+[Convex function testing](https://docs.convex.dev/testing/convex-test),
+[Next.js proxy](https://nextjs.org/docs/app/getting-started/proxy),
+[Vercel Node runtimes](https://vercel.com/docs/functions/runtimes/node-js/node-js-versions), and
+[Bitaroo's official API](https://api-docs.bitaroo.com.au/). The current legal-risk wording was
+cross-checked against [AML/CTF Act item 50A](https://www.legislation.gov.au/C2006A00169/2026-03-31/2026-03-31/text/original/epub/OEBPS/document_1/document_1.html),
+[AUSTRAC registration guidance](https://www.austrac.gov.au/new-austrac/enrol-or-register/register-us-remittance-or-virtual-asset-service-provider),
+and [OAIC privacy guidance](https://www.oaic.gov.au/privacy/privacy-guidance-for-organisations-and-government-agencies/organisations/privacy-guidance-for-reporting-entities-under-the-anti-money-laundering-and-counter-terrorism-financing-act).

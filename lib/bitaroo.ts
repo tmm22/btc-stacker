@@ -80,7 +80,7 @@ export interface OrderFill {
 
 export interface CreateOrderParams {
   orderType: "market" | "limit";
-  side: "buy" | "sell";
+  side: "buy";
   amount: string;
   price?: string;
   tif?: "gtc" | "ioc" | "fok" | "moc";
@@ -310,6 +310,12 @@ class BitarooClient {
   }
 
   async createOrder(params: CreateOrderParams): Promise<CreateOrderResponse> {
+    // Runtime guard as well as the buy-only TypeScript surface. This protects
+    // against untyped callers and future refactors accidentally exposing a sell.
+    if ((params as { side?: unknown }).side !== "buy") {
+      throw new BitarooApiError("Sell orders are prohibited by this application");
+    }
+
     return this.request(
       "/orders",
       {

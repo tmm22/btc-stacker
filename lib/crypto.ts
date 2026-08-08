@@ -7,7 +7,16 @@ const AUTH_TAG_LENGTH = 16;
 type Keyring = Record<string, Buffer>;
 
 const CIPHERTEXT_VERSION = "v1";
+const CREDENTIAL_CIPHERTEXT_VERSION = "v2";
 const LEGACY_KEY_ID = "legacy";
+
+export type CredentialFieldPurpose = "bitaroo_api_key" | "bitaroo_api_secret";
+
+export interface CredentialEncryptionContext {
+  userId: string;
+  credentialId: string;
+  purpose: CredentialFieldPurpose;
+}
 
 function parseHexKeyOrThrow(value: string, envName: string): Buffer {
   if (value.length !== 64) {
@@ -106,6 +115,64 @@ function decryptWithKey(encryptedData: string, key: Buffer): string {
   return decrypted;
 }
 
+function credentialAad(context: CredentialEncryptionContext): Buffer {
+  // JSON with fixed property order avoids delimiter ambiguity while keeping the AAD
+  // stable across rotations. These identifiers are not secret.
+  return Buffer.from(
+    JSON.stringify({
+      version: CREDENTIAL_CIPHERTEXT_VERSION,
+      userId: context.userId,
+      credentialId: context.credentialId,
+      purpose: context.purpose,
+    }),
+    "utf8"
+  );
+}
+
+function encryptWithKeyAndAad(
+  plaintext: string,
+  key: Buffer,
+  aad: Buffer
+): string {
+  const iv = randomBytes(IV_LENGTH);
+  const cipher = createCipheriv(ALGORITHM, key, iv);
+  cipher.setAAD(aad);
+
+  let encrypted = cipher.update(plaintext, "utf8", "hex");
+  encrypted += cipher.final("hex");
+
+  return `${iv.toString("hex")}:${encrypted}:${cipher.getAuthTag().toString("hex")}`;
+}
+
+function decryptWithKeyAndAad(
+  encryptedData: string,
+  key: Buffer,
+  aad: Buffer
+): string {
+  const parts = encryptedData.split(":");
+  if (parts.length !== 3) {
+    throw new Error("Invalid encrypted data format");
+  }
+
+  const [ivHex, encrypted, authTagHex] = parts;
+  const iv = Buffer.from(ivHex, "hex");
+  const authTag = Buffer.from(authTagHex, "hex");
+  if (iv.length !== IV_LENGTH) {
+    throw new Error("Invalid IV length");
+  }
+  if (authTag.length !== AUTH_TAG_LENGTH) {
+    throw new Error("Invalid auth tag length");
+  }
+
+  const decipher = createDecipheriv(ALGORITHM, key, iv);
+  decipher.setAAD(aad);
+  decipher.setAuthTag(authTag);
+
+  let decrypted = decipher.update(encrypted, "hex", "utf8");
+  decrypted += decipher.final("utf8");
+  return decrypted;
+}
+
 export function encrypt(plaintext: string): string {
   const { keyring, primaryKeyId } = getKeyring();
   const key = keyring[primaryKeyId];
@@ -168,6 +235,66 @@ export function rotateCiphertextIfNeeded(encryptedData: string): {
   }
 
   return { plaintext, rotatedCiphertext };
+}
+
+/**
+ * Encrypt one server-side exchange credential field. The ciphertext is bound to
+ * the owning user, credential document, and field purpose, so swapping any field
+ * or row makes authentication fail closed.
+ */
+export function encryptCredential(
+  plaintext: string,
+  context: CredentialEncryptionContext
+): string {
+  const { keyring, primaryKeyId } = getKeyring();
+  const encrypted = encryptWithKeyAndAad(
+    plaintext,
+    keyring[primaryKeyId],
+    credentialAad(context)
+  );
+  return `${CREDENTIAL_CIPHERTEXT_VERSION}:${primaryKeyId}:${encrypted}`;
+}
+
+export function decryptCredential(
+  encryptedData: string,
+  context: CredentialEncryptionContext
+): string {
+  const parts = encryptedData.split(":");
+  if (parts.length !== 5 || parts[0] !== CREDENTIAL_CIPHERTEXT_VERSION) {
+    throw new Error("Invalid credential ciphertext format");
+  }
+
+  const [, keyId, ivHex, cipherHex, tagHex] = parts;
+  const { keyring } = getKeyring();
+  const key = keyring[keyId];
+  if (!key) {
+    throw new Error("Encryption key not found");
+  }
+
+  return decryptWithKeyAndAad(
+    `${ivHex}:${cipherHex}:${tagHex}`,
+    key,
+    credentialAad(context)
+  );
+}
+
+export function rotateCredentialCiphertextIfNeeded(
+  encryptedData: string,
+  context: CredentialEncryptionContext
+): { plaintext: string; rotatedCiphertext?: string } {
+  const parts = encryptedData.split(":");
+  const { primaryKeyId } = getKeyring();
+  const plaintext = decryptCredential(encryptedData, context);
+
+  if (
+    parts.length === 5 &&
+    parts[0] === CREDENTIAL_CIPHERTEXT_VERSION &&
+    parts[1] === primaryKeyId
+  ) {
+    return { plaintext };
+  }
+
+  return { plaintext, rotatedCiphertext: encryptCredential(plaintext, context) };
 }
 
 export function decryptApiKeyHeader(encryptedHeader: string): {

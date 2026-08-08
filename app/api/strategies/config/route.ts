@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { decryptApiKeyHeader } from "@/lib/crypto";
 import { getConvexHttpActionsUrl } from "@/lib/convex-http";
+import { isAuthErrorResponse, requireApiUser } from "@/lib/auth";
 
 interface ConvexStrategyConfig {
   type: string;
@@ -27,6 +28,11 @@ export async function GET(request: NextRequest) {
 
     if (!encryptedApiKey) {
       return NextResponse.json({ error: "API key required" }, { status: 401 });
+    }
+
+    const auth = await requireApiUser();
+    if (isAuthErrorResponse(auth)) {
+      return auth;
     }
 
     let rotatedCiphertext: string | undefined;

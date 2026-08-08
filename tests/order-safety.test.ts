@@ -131,6 +131,31 @@ describe("order placement is not retried on ambiguous failures", () => {
   });
 });
 
+describe("order placement is buy-only", () => {
+  test("an untyped sell request is rejected before any exchange call", async () => {
+    const client = createBitarooClient("test.key");
+    const originalFetch = global.fetch;
+    let calls = 0;
+    global.fetch = mock(() => {
+      calls += 1;
+      throw new Error("fetch must not be called");
+    }) as unknown as typeof fetch;
+
+    try {
+      await expect(
+        client.createOrder({
+          orderType: "market",
+          side: "sell",
+          amount: "0.01",
+        } as never)
+      ).rejects.toThrow("Sell orders are prohibited");
+      expect(calls).toBe(0);
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+});
+
 describe("a strategy only ever spends the amount it was configured with", () => {
   test("dca with amountAUD 0 does not buy", () => {
     const result = executeStrategy(

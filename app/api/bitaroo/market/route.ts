@@ -3,6 +3,7 @@ import { MarketDataError } from "@/lib/market-data";
 import { fetchMarketDataWithAth } from "@/lib/ath";
 import { createBitarooClient, BitarooApiError } from "@/lib/bitaroo";
 import { decryptApiKeyHeader } from "@/lib/crypto";
+import { isAuthErrorResponse, requireApiUser } from "@/lib/auth";
 
 function logApiError(context: string, error: unknown): void {
   if (error instanceof Error) {
@@ -16,27 +17,31 @@ export async function GET(request: NextRequest) {
   try {
     const encryptedApiKey = request.headers.get("X-Encrypted-Api-Key");
 
-    let apiKey: string | undefined;
-    let rotatedCiphertext: string | undefined;
-    if (encryptedApiKey) {
-      const decrypted = decryptApiKeyHeader(encryptedApiKey);
-      apiKey = decrypted.apiKey;
-      rotatedCiphertext = decrypted.rotatedCiphertext;
+    if (!encryptedApiKey) {
+      return NextResponse.json({ error: "API key required" }, { status: 401 });
     }
 
-    const marketData = await fetchMarketDataWithAth(apiKey, { readOnly: true });
+    const auth = await requireApiUser();
+    if (isAuthErrorResponse(auth)) {
+      return auth;
+    }
+
+    const { apiKey, rotatedCiphertext } = decryptApiKeyHeader(encryptedApiKey);
+
+    // Preserve the dashboard's existing CoinGecko price/indicator source. The
+    // credential is required for the authenticated Bitaroo orderbook below; do
+    // not add a second exchange orderbook read just to derive the same price.
+    const marketData = await fetchMarketDataWithAth(undefined, { readOnly: true });
 
     let orderbook = null;
-    if (apiKey) {
-      try {
-        const client = createBitarooClient(apiKey);
-        orderbook = await client.getOrderbook();
-      } catch (orderbookError) {
-        console.warn(
-          "Orderbook fetch failed (continuing without it):",
-          orderbookError instanceof Error ? orderbookError.message : "Unknown error"
-        );
-      }
+    try {
+      const client = createBitarooClient(apiKey);
+      orderbook = await client.getOrderbook();
+    } catch (orderbookError) {
+      console.warn(
+        "Orderbook fetch failed (continuing without it):",
+        orderbookError instanceof Error ? orderbookError.message : "Unknown error"
+      );
     }
 
     const response = NextResponse.json({

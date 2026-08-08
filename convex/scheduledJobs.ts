@@ -1,6 +1,12 @@
 import { internalQuery, internalMutation } from "./_generated/server";
 import { v } from "convex/values";
 import { getNextRunTime } from "../lib/scheduler";
+import {
+  canRearmAttempt,
+  canRefinePurchaseStatus,
+  isSameExchangeOrder,
+  shouldFinalizeAttempt,
+} from "./executionReporting";
 
 const DEFAULT_CLAIM_LIMIT = 25;
 const FALLBACK_RETRY_MS = 24 * 60 * 60 * 1000;
@@ -80,10 +86,38 @@ export const claimDue = internalMutation({
         nextRun,
         lastRun: args.now,
         lastAttemptKey: attemptKey,
+        lastAttemptFinalizedAt: undefined,
       });
 
       const user = await ctx.db.get(job.userId);
       const strategy = await ctx.db.get(job.strategyId);
+
+      // Dual-read during the ownership migration. The new credential row always
+      // wins when present; a corrupt, incomplete, or unverified row must never fall
+      // back to legacy user fields. .unique() makes duplicate rows fail closed and
+      // rolls back the claim transaction instead of selecting credentials at random.
+      const exchangeCredential = await ctx.db
+        .query("exchangeCredentials")
+        .withIndex("by_user", (q) => q.eq("userId", job.userId))
+        .unique();
+
+      const resolvedCredential = exchangeCredential
+        ? {
+            credentialId: exchangeCredential._id,
+            credentialSource: "exchangeCredentials" as const,
+            encryptedApiKey: exchangeCredential.encryptedApiKey,
+            encryptedApiSecret: exchangeCredential.encryptedApiSecret,
+            verifiedAt: exchangeCredential.verifiedAt,
+          }
+        : user?.encryptedApiKey !== undefined &&
+            user.encryptedApiSecret !== undefined
+          ? {
+              credentialId: user._id,
+              credentialSource: "legacy" as const,
+              encryptedApiKey: user.encryptedApiKey,
+              encryptedApiSecret: user.encryptedApiSecret,
+            }
+          : null;
 
       claimed.push({
         attemptKey,
@@ -91,8 +125,8 @@ export const claimDue = internalMutation({
         user: user
           ? {
               _id: user._id,
-              encryptedApiKey: user.encryptedApiKey,
-              encryptedApiSecret: user.encryptedApiSecret,
+              tradingEnabled: user.tradingEnabled,
+              ...resolvedCredential,
             }
           : null,
         strategy,
@@ -224,6 +258,174 @@ export const recordOutcome = internalMutation({
     }
 
     await ctx.db.patch(args.jobId, updates);
+  },
+});
+
+const purchaseStatusValidator = v.union(
+  v.literal("pending"),
+  v.literal("filled"),
+  v.literal("partial"),
+  v.literal("cancelled"),
+  v.literal("failed")
+);
+
+// Records one claimed attempt atomically. Tenant and strategy IDs are derived
+// from the claimed job, never trusted from the HTTP caller.
+export const recordExecution = internalMutation({
+  args: {
+    jobId: v.id("scheduledJobs"),
+    attemptKey: v.string(),
+    finalize: v.optional(v.boolean()),
+    failure: v.optional(v.object({ error: v.string() })),
+    rearmAt: v.optional(v.number()),
+    purchase: v.optional(
+      v.object({
+        amountAUD: v.number(),
+        price: v.number(),
+        btcReceived: v.number(),
+        orderId: v.string(),
+        status: purchaseStatusValidator,
+      })
+    ),
+  },
+  handler: async (ctx, args) => {
+    if (args.failure && args.purchase) {
+      return { accepted: false as const, reason: "conflicting_outcome" as const };
+    }
+
+    if (args.rearmAt !== undefined && !args.failure) {
+      return { accepted: false as const, reason: "rearm_without_failure" as const };
+    }
+
+    const job = await ctx.db.get(args.jobId);
+    if (!job) {
+      return { accepted: false as const, reason: "job_not_found" as const };
+    }
+
+    if (job.lastAttemptKey !== args.attemptKey) {
+      return { accepted: false as const, reason: "stale_attempt" as const };
+    }
+
+    if (job.lastAttemptFinalizedAt !== undefined) {
+      return { accepted: true as const, duplicate: true as const };
+    }
+
+    const now = Date.now();
+    const existing = await ctx.db
+      .query("purchases")
+      .withIndex("by_attempt_key", (q) => q.eq("attemptKey", args.attemptKey))
+      .first();
+
+    if (
+      existing &&
+      (existing.userId !== job.userId || existing.strategyId !== job.strategyId)
+    ) {
+      await ctx.db.patch(job._id, {
+        lastError: "Purchase attempt ownership mismatch",
+        lastErrorAt: now,
+        lastAttemptFinalizedAt: now,
+      });
+      return { accepted: false as const, reason: "attempt_owner_mismatch" as const };
+    }
+
+    const strategy = await ctx.db.get(job.strategyId);
+    if (!strategy || strategy.userId !== job.userId) {
+      await ctx.db.patch(job._id, {
+        lastError: "Scheduled job strategy ownership is invalid",
+        lastErrorAt: now,
+        lastAttemptFinalizedAt: now,
+      });
+      return { accepted: false as const, reason: "invalid_job_strategy" as const };
+    }
+
+    let purchaseId = undefined;
+
+    if (args.purchase) {
+      if (existing) {
+        purchaseId = existing._id;
+
+        if (!isSameExchangeOrder(existing.orderId, args.purchase.orderId)) {
+          await ctx.db.patch(job._id, {
+            lastError: "Conflicting exchange order IDs for one attempt",
+            lastErrorAt: now,
+            lastAttemptFinalizedAt: now,
+          });
+          return { accepted: false as const, reason: "order_id_conflict" as const };
+        }
+
+        if (canRefinePurchaseStatus(existing.status, args.purchase.status)) {
+          await ctx.db.patch(existing._id, {
+            strategyId: job.strategyId,
+            strategyType: strategy.type,
+            amountAUD: args.purchase.amountAUD,
+            price: args.purchase.price,
+            btcReceived: args.purchase.btcReceived,
+            orderId: args.purchase.orderId,
+            status: args.purchase.status,
+          });
+        }
+      } else {
+        purchaseId = await ctx.db.insert("purchases", {
+          userId: job.userId,
+          strategyId: job.strategyId,
+          strategyType: strategy.type,
+          amountAUD: args.purchase.amountAUD,
+          price: args.purchase.price,
+          btcReceived: args.purchase.btcReceived,
+          orderId: args.purchase.orderId,
+          status: args.purchase.status,
+          attemptKey: args.attemptKey,
+          createdAt: now,
+        });
+      }
+    }
+
+    await ctx.db.patch(strategy._id, { lastRun: now });
+
+    const jobUpdates: {
+      lastError?: string;
+      lastErrorAt?: number;
+      nextRun?: number;
+      rearmCount?: number;
+      lastRearmAt?: number;
+      lastAttemptFinalizedAt?: number;
+    } = {};
+
+    if (args.failure) {
+      jobUpdates.lastError = args.failure.error.slice(0, MAX_ERROR_LENGTH);
+      jobUpdates.lastErrorAt = now;
+    } else {
+      jobUpdates.lastError = undefined;
+      jobUpdates.lastErrorAt = undefined;
+      jobUpdates.rearmCount = undefined;
+      jobUpdates.lastRearmAt = undefined;
+    }
+
+    // A purchase row proves the exchange order request was sent. No later error
+    // for the same attempt may re-arm it, even if that error claims otherwise.
+    if (
+      args.rearmAt !== undefined &&
+      canRearmAttempt(existing !== null, args.purchase !== undefined)
+    ) {
+      const rearmed = resolveRearmAttempt(job, args.rearmAt, now);
+      if (rearmed !== null) {
+        jobUpdates.nextRun = rearmed.nextRun;
+        jobUpdates.rearmCount = rearmed.rearmCount;
+        jobUpdates.lastRearmAt = now;
+      }
+    }
+
+    // New executors mark their final report explicitly. No-purchase reports are
+    // terminal skips/failures. During a rolling deploy, an old executor may leave
+    // a purchase attempt unfinalized, but the purchase-presence guard above still
+    // makes contradictory re-arm reports harmless.
+    if (shouldFinalizeAttempt(args.finalize === true, args.purchase !== undefined)) {
+      jobUpdates.lastAttemptFinalizedAt = now;
+    }
+
+    await ctx.db.patch(job._id, jobUpdates);
+
+    return { accepted: true as const, purchaseId };
   },
 });
 

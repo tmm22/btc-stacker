@@ -8,9 +8,14 @@
  * @module
  */
 
+import type * as admin from "../admin.js";
 import type * as athState from "../athState.js";
+import type * as cronHealth from "../cronHealth.js";
+import type * as cronHealthState from "../cronHealthState.js";
 import type * as cronTrigger from "../cronTrigger.js";
 import type * as crons from "../crons.js";
+import type * as exchangeCredentials from "../exchangeCredentials.js";
+import type * as executionReporting from "../executionReporting.js";
 import type * as http from "../http.js";
 import type * as marketSnapshots from "../marketSnapshots.js";
 import type * as purchases from "../purchases.js";
@@ -26,9 +31,14 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  admin: typeof admin;
   athState: typeof athState;
+  cronHealth: typeof cronHealth;
+  cronHealthState: typeof cronHealthState;
   cronTrigger: typeof cronTrigger;
   crons: typeof crons;
+  exchangeCredentials: typeof exchangeCredentials;
+  executionReporting: typeof executionReporting;
   http: typeof http;
   marketSnapshots: typeof marketSnapshots;
   purchases: typeof purchases;

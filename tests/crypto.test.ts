@@ -1,5 +1,13 @@
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from "bun:test";
-import { encrypt, decrypt, generateEncryptionKey, rotateCiphertextIfNeeded } from "../lib/crypto";
+import {
+  decrypt,
+  decryptCredential,
+  encrypt,
+  encryptCredential,
+  generateEncryptionKey,
+  rotateCiphertextIfNeeded,
+  rotateCredentialCiphertextIfNeeded,
+} from "../lib/crypto";
 
 describe("Encryption Utilities", () => {
   const originalEnv = process.env.ENCRYPTION_KEY;
@@ -198,6 +206,74 @@ describe("Encryption Utilities", () => {
       expect(rotated.rotatedCiphertext).toBeDefined();
       expect(rotated.rotatedCiphertext!.split(":")[1]).toBe("new");
       expect(decrypt(rotated.rotatedCiphertext!)).toBe("hello");
+    });
+  });
+
+  describe("AAD-bound credential encryption", () => {
+    const keyContext = {
+      userId: "user_123",
+      credentialId: "credential_456",
+      purpose: "bitaroo_api_key" as const,
+    };
+
+    test("round-trips only with the exact credential context", () => {
+      const encrypted = encryptCredential("exchange-key-id", keyContext);
+
+      expect(encrypted.split(":")[0]).toBe("v2");
+      expect(decryptCredential(encrypted, keyContext)).toBe("exchange-key-id");
+      expect(() =>
+        decryptCredential(encrypted, { ...keyContext, userId: "user_other" })
+      ).toThrow();
+      expect(() =>
+        decryptCredential(encrypted, {
+          ...keyContext,
+          credentialId: "credential_other",
+        })
+      ).toThrow();
+    });
+
+    test("rejects swapping API key and secret fields", () => {
+      const encrypted = encryptCredential("exchange-key-id", keyContext);
+
+      expect(() =>
+        decryptCredential(encrypted, {
+          ...keyContext,
+          purpose: "bitaroo_api_secret",
+        })
+      ).toThrow();
+    });
+
+    test("rejects v1 ciphertext instead of silently weakening AAD", () => {
+      const legacy = encrypt("exchange-key-id");
+      expect(() => decryptCredential(legacy, keyContext)).toThrow(
+        "Invalid credential ciphertext format"
+      );
+    });
+
+    test("rotates v2 ciphertext without changing its AAD binding", () => {
+      const oldKey = baselineKey;
+      const newKey = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+
+      process.env.ENCRYPTION_KEYS = JSON.stringify({ old: oldKey });
+      process.env.ENCRYPTION_PRIMARY_KEY_ID = "old";
+      delete process.env.ENCRYPTION_KEY;
+      const encrypted = encryptCredential("exchange-secret", keyContext);
+
+      process.env.ENCRYPTION_KEYS = JSON.stringify({ old: oldKey, next: newKey });
+      process.env.ENCRYPTION_PRIMARY_KEY_ID = "next";
+      const rotated = rotateCredentialCiphertextIfNeeded(encrypted, keyContext);
+
+      expect(rotated.plaintext).toBe("exchange-secret");
+      expect(rotated.rotatedCiphertext?.split(":")[1]).toBe("next");
+      expect(decryptCredential(rotated.rotatedCiphertext!, keyContext)).toBe(
+        "exchange-secret"
+      );
+      expect(() =>
+        decryptCredential(rotated.rotatedCiphertext!, {
+          ...keyContext,
+          credentialId: "credential_other",
+        })
+      ).toThrow();
     });
   });
 

@@ -138,9 +138,6 @@ function sanitizeStrategyConfig(input: unknown): StrategyConfig | null {
 }
 
 type PurchaseInput = {
-  userId: Id<"users">;
-  strategyId?: Id<"strategies">;
-  strategyType: string;
   amountAUD: number;
   price: number;
   btcReceived: number;
@@ -153,14 +150,10 @@ function parsePurchaseInput(input: unknown): PurchaseInput | null {
     return null;
   }
 
-  const { userId, strategyId, strategyType, amountAUD, price, btcReceived, orderId, status } =
+  const { amountAUD, price, btcReceived, orderId, status } =
     input as Record<string, unknown>;
 
   if (
-    typeof userId !== "string" ||
-    userId.length === 0 ||
-    typeof strategyType !== "string" ||
-    strategyType.length === 0 ||
     !isFiniteNumber(amountAUD) ||
     !isFiniteNumber(price) ||
     !isFiniteNumber(btcReceived) ||
@@ -172,14 +165,7 @@ function parsePurchaseInput(input: unknown): PurchaseInput | null {
     return null;
   }
 
-  if (strategyId !== undefined && (typeof strategyId !== "string" || strategyId.length === 0)) {
-    return null;
-  }
-
   return {
-    userId: userId as Id<"users">,
-    strategyId: strategyId === undefined ? undefined : (strategyId as Id<"strategies">),
-    strategyType,
     amountAUD,
     price,
     btcReceived,
@@ -281,27 +267,377 @@ http.route({
       });
     }
 
-    const existing = await ctx.runQuery(internal.users.getFirst, {});
-    if (!existing) {
-      const createdUserId = await ctx.runMutation(internal.users.create, {
-        encryptedApiKey,
-        encryptedApiSecret,
-      });
-      return new Response(JSON.stringify({ success: true, userId: createdUserId }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    await ctx.runMutation(internal.users.updateApiKeys, {
-      id: existing._id,
+    const result = await ctx.runMutation(internal.users.upsertLegacyApiKeys, {
       encryptedApiKey,
       encryptedApiSecret,
     });
 
-    return new Response(JSON.stringify({ success: true, userId: existing._id }), {
+    if (!result.updated) {
+      return new Response(JSON.stringify({ error: "Legacy credential owner is ambiguous" }), {
+        status: 409,
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      });
+    }
+
+    return new Response(JSON.stringify({ success: true, userId: result.userId }), {
       status: 200,
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    });
+  }),
+});
+
+// New executors rotate legacy ciphertext only for the exact claimed user and
+// only if both stored values still match. Adoption/deletion turns a delayed
+// rotation into a harmless 404 instead of writing to another user's row.
+http.route({
+  path: "/keys/rotate-legacy",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const cronSecret = process.env.CRON_SECRET;
+    if (!cronSecret) {
+      return new Response(JSON.stringify({ error: "Server configuration error" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (request.headers.get("Authorization") !== `Bearer ${cronSecret}`) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    let body: Record<string, unknown> | null = null;
+    try {
+      const parsed = await request.json();
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        body = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Rejected below.
+    }
+
+    const stringFields = [
+      "id",
+      "expectedEncryptedApiKey",
+      "expectedEncryptedApiSecret",
+      "encryptedApiKey",
+      "encryptedApiSecret",
+    ] as const;
+    if (
+      !body ||
+      stringFields.some(
+        (field) => typeof body?.[field] !== "string" || body[field].length === 0
+      )
+    ) {
+      return new Response(JSON.stringify({ error: "Invalid request" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const result = await ctx.runMutation(
+      internal.users.compareAndSwapLegacyRotation,
+      {
+        id: body.id as Id<"users">,
+        expectedEncryptedApiKey: body.expectedEncryptedApiKey as string,
+        expectedEncryptedApiSecret: body.expectedEncryptedApiSecret as string,
+        encryptedApiKey: body.encryptedApiKey as string,
+        encryptedApiSecret: body.encryptedApiSecret as string,
+      }
+    );
+
+    return new Response(JSON.stringify({ success: result.updated }), {
+      status: result.updated ? 200 : result.reason === "conflict" ? 409 : 404,
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    });
+  }),
+});
+
+http.route({
+  path: "/users/ensure-identity",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const cronSecret = process.env.CRON_SECRET;
+    if (!cronSecret) {
+      return new Response(JSON.stringify({ error: "Server configuration error" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (request.headers.get("Authorization") !== `Bearer ${cronSecret}`) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    let body: Record<string, unknown> | null = null;
+    try {
+      const parsed = await request.json();
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        body = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Rejected below.
+    }
+
+    const workosUserId = body?.workosUserId;
+    const email = body?.email;
+    if (
+      typeof workosUserId !== "string" ||
+      workosUserId.length === 0 ||
+      typeof email !== "string" ||
+      email.length === 0
+    ) {
+      return new Response(JSON.stringify({ error: "Invalid request" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const userId = await ctx.runMutation(internal.users.ensureForIdentity, {
+      workosUserId,
+      email,
+    });
+    return new Response(JSON.stringify({ success: true, userId }), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+      },
+    });
+  }),
+});
+
+// Explicit-tenant credential read for the executor and guarded migration tools.
+// POST keeps the user identifier out of access-log query strings. The claim path
+// still embeds credentials in its response so no network read occurs after a slot
+// has been claimed.
+http.route({
+  path: "/credentials/get",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const cronSecret = process.env.CRON_SECRET;
+    if (!cronSecret) {
+      return new Response(JSON.stringify({ error: "Server configuration error" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (request.headers.get("Authorization") !== `Bearer ${cronSecret}`) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      body = null;
+    }
+    const userId = (body as { userId?: unknown } | null)?.userId;
+    if (typeof userId !== "string" || userId.length === 0) {
+      return new Response(JSON.stringify({ error: "Invalid request" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const credential = await ctx.runQuery(
+      internal.exchangeCredentials.getForExecutor,
+      { userId: userId as Id<"users"> }
+    );
+    return new Response(JSON.stringify({ credential }), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+      },
+    });
+  }),
+});
+
+http.route({
+  path: "/credentials/create-pending",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const cronSecret = process.env.CRON_SECRET;
+    if (!cronSecret) {
+      return new Response(JSON.stringify({ error: "Server configuration error" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (request.headers.get("Authorization") !== `Bearer ${cronSecret}`) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    let userId: unknown;
+    try {
+      userId = (await request.json())?.userId;
+    } catch {
+      userId = undefined;
+    }
+    if (typeof userId !== "string" || userId.length === 0) {
+      return new Response(JSON.stringify({ error: "Invalid request" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const credentialId = await ctx.runMutation(
+      internal.exchangeCredentials.createPending,
+      { userId: userId as Id<"users"> }
+    );
+    return new Response(JSON.stringify({ success: true, credentialId }), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+      },
+    });
+  }),
+});
+
+// Compare-and-swap is separate from the legacy first-user upsert. A stale
+// executor may request a rotation, but it cannot overwrite a newer credential.
+http.route({
+  path: "/credentials/rotate",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const cronSecret = process.env.CRON_SECRET;
+    if (!cronSecret) {
+      return new Response(JSON.stringify({ error: "Server configuration error" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (request.headers.get("Authorization") !== `Bearer ${cronSecret}`) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    let body: Record<string, unknown> | null = null;
+    try {
+      const parsed = await request.json();
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        body = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Rejected below.
+    }
+
+    const stringFields = [
+      "id",
+      "userId",
+      "expectedEncryptedApiKey",
+      "expectedEncryptedApiSecret",
+      "encryptedApiKey",
+      "encryptedApiSecret",
+    ] as const;
+    if (
+      !body ||
+      stringFields.some(
+        (field) => typeof body?.[field] !== "string" || body[field].length === 0
+      )
+    ) {
+      return new Response(JSON.stringify({ error: "Invalid request" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const result = await ctx.runMutation(
+      internal.exchangeCredentials.compareAndSwapRotation,
+      {
+        id: body.id as Id<"exchangeCredentials">,
+        userId: body.userId as Id<"users">,
+        expectedEncryptedApiKey: body.expectedEncryptedApiKey as string,
+        expectedEncryptedApiSecret: body.expectedEncryptedApiSecret as string,
+        encryptedApiKey: body.encryptedApiKey as string,
+        encryptedApiSecret: body.encryptedApiSecret as string,
+      }
+    );
+
+    return new Response(JSON.stringify({ success: result.updated }), {
+      status: result.updated ? 200 : result.reason === "conflict" ? 409 : 404,
+      headers: {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+      },
+    });
+  }),
+});
+
+http.route({
+  path: "/credentials/verify",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const cronSecret = process.env.CRON_SECRET;
+    if (!cronSecret) {
+      return new Response(JSON.stringify({ error: "Server configuration error" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (request.headers.get("Authorization") !== `Bearer ${cronSecret}`) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    let body: Record<string, unknown> | null = null;
+    try {
+      const parsed = await request.json();
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        body = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Rejected below.
+    }
+
+    const fields = [
+      "id",
+      "userId",
+      "expectedEncryptedApiKey",
+      "expectedEncryptedApiSecret",
+    ] as const;
+    if (
+      !body ||
+      fields.some(
+        (field) => typeof body?.[field] !== "string" || body[field].length === 0
+      )
+    ) {
+      return new Response(JSON.stringify({ error: "Invalid request" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const result = await ctx.runMutation(
+      internal.exchangeCredentials.markVerified,
+      {
+        id: body.id as Id<"exchangeCredentials">,
+        userId: body.userId as Id<"users">,
+        expectedEncryptedApiKey: body.expectedEncryptedApiKey as string,
+        expectedEncryptedApiSecret: body.expectedEncryptedApiSecret as string,
+      }
+    );
+    return new Response(JSON.stringify({ success: result.verified }), {
+      status: result.verified ? 200 : result.reason === "conflict" ? 409 : 400,
+      headers: {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+      },
     });
   }),
 });
@@ -648,7 +984,7 @@ http.route({
     }
 
     const body = await request.json();
-    const { strategyId, purchase, attemptKey, jobId, failure, rearmAt } = body ?? {};
+    const { purchase, attemptKey, jobId, failure, rearmAt, finalize } = body ?? {};
 
     if (typeof attemptKey !== "string" || attemptKey.length === 0) {
       return new Response(JSON.stringify({ error: "Invalid request" }), {
@@ -657,14 +993,7 @@ http.route({
       });
     }
 
-    if (strategyId !== undefined && (typeof strategyId !== "string" || strategyId.length === 0)) {
-      return new Response(JSON.stringify({ error: "Invalid request" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    if (jobId !== undefined && (typeof jobId !== "string" || jobId.length === 0)) {
+    if (typeof jobId !== "string" || jobId.length === 0) {
       return new Response(JSON.stringify({ error: "Invalid request" }), {
         status: 400,
         headers: { "Content-Type": "application/json" },
@@ -672,6 +1001,13 @@ http.route({
     }
 
     if (rearmAt !== undefined && !isFiniteNumber(rearmAt)) {
+      return new Response(JSON.stringify({ error: "Invalid request" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (finalize !== undefined && typeof finalize !== "boolean") {
       return new Response(JSON.stringify({ error: "Invalid request" }), {
         status: 400,
         headers: { "Content-Type": "application/json" },
@@ -691,8 +1027,7 @@ http.route({
       }
     }
 
-    // failure/rearmAt address a specific job row, so neither is actionable without jobId.
-    if ((failureInput || rearmAt !== undefined) && jobId === undefined) {
+    if (rearmAt !== undefined && !failureInput) {
       return new Response(JSON.stringify({ error: "Invalid request" }), {
         status: 400,
         headers: { "Content-Type": "application/json" },
@@ -712,26 +1047,26 @@ http.route({
       }
     }
 
-    if (purchaseInput) {
-      await ctx.runMutation(internal.purchases.create, {
-        ...purchaseInput,
-        attemptKey,
+    if (purchaseInput && failureInput) {
+      return new Response(JSON.stringify({ error: "Invalid request" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
       });
     }
 
-    if (strategyId) {
-      await ctx.runMutation(internal.strategies.updateLastRunInternal, {
-        id: strategyId as Id<"strategies">,
-        lastRun: Date.now(),
-      });
-    }
+    const result = await ctx.runMutation(internal.scheduledJobs.recordExecution, {
+      jobId: jobId as Id<"scheduledJobs">,
+      attemptKey,
+      finalize: finalize as boolean | undefined,
+      failure: failureInput ?? undefined,
+      rearmAt: rearmAt as number | undefined,
+      purchase: purchaseInput ?? undefined,
+    });
 
-    if (jobId) {
-      await ctx.runMutation(internal.scheduledJobs.recordOutcome, {
-        jobId: jobId as Id<"scheduledJobs">,
-        error: failureInput ? failureInput.error : undefined,
-        clearError: failureInput ? undefined : true,
-        rearmAt: rearmAt as number | undefined,
+    if (!result.accepted) {
+      return new Response(JSON.stringify({ error: "Execution report rejected" }), {
+        status: 409,
+        headers: { "Content-Type": "application/json" },
       });
     }
 

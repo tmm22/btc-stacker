@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createBitarooClient, BitarooApiError } from "@/lib/bitaroo";
 import { decryptApiKeyHeader } from "@/lib/crypto";
+import { isAuthErrorResponse, requireApiUser } from "@/lib/auth";
 
 function logApiError(context: string, error: unknown): void {
   if (error instanceof Error) {
@@ -16,6 +17,11 @@ export async function GET(request: NextRequest) {
 
     if (!encryptedApiKey) {
       return NextResponse.json({ error: "API key required" }, { status: 401 });
+    }
+
+    const auth = await requireApiUser();
+    if (isAuthErrorResponse(auth)) {
+      return auth;
     }
 
     const { apiKey, rotatedCiphertext } = decryptApiKeyHeader(encryptedApiKey);

@@ -7,13 +7,17 @@ import {
 } from "@/lib/bitaroo";
 import { getConvexHttpActionsUrl } from "@/lib/convex-http";
 import { reconcileOrder } from "@/lib/order-reconciliation";
-import { rotateCiphertextIfNeeded } from "@/lib/crypto";
+import {
+  rotateCiphertextIfNeeded,
+  rotateCredentialCiphertextIfNeeded,
+} from "@/lib/crypto";
 import { fetchMarketDataWithAth } from "@/lib/ath";
 import { executeStrategy, StrategyType, StrategyConfig } from "@/lib/strategies";
 
 const DEFAULT_SLIPPAGE_PERCENT = 1;
 const EXECUTION_BUDGET_MS = 45000;
 const FAILURE_REARM_DELAY_MS = 15 * 60 * 1000;
+const CREDENTIAL_ROTATION_TIMEOUT_MS = 2000;
 
 export const maxDuration = 60;
 
@@ -30,8 +34,12 @@ interface DueJob {
   };
   user: {
     _id: string;
-    encryptedApiKey: string;
-    encryptedApiSecret: string;
+    tradingEnabled?: boolean;
+    credentialId?: string;
+    credentialSource?: "legacy" | "exchangeCredentials";
+    encryptedApiKey?: string;
+    encryptedApiSecret?: string;
+    verifiedAt?: number;
   } | null;
   strategy: {
     _id: string;
@@ -62,9 +70,6 @@ interface ExecutionResult {
 }
 
 interface PurchasePayload {
-  userId: string;
-  strategyId: string;
-  strategyType: string;
   amountAUD: number;
   price: number;
   btcReceived: number;
@@ -74,8 +79,8 @@ interface PurchasePayload {
 
 interface RecordExecutionPayload {
   attemptKey: string;
-  strategyId?: string;
-  jobId?: string;
+  jobId: string;
+  finalize?: boolean;
   failure?: { error: string };
   rearmAt?: number;
   purchase?: PurchasePayload;
@@ -108,55 +113,135 @@ async function recordExecution(
   cronSecret: string,
   payload: RecordExecutionPayload
 ): Promise<boolean> {
-  const response = await fetch(`${convexUrl}/cron/record-execution`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${cronSecret}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(payload),
-  });
+  // Reporting is idempotent under (jobId, attemptKey), unlike exchange order
+  // placement. A bounded retry here narrows the window in which a placed order
+  // is missing from history without ever re-sending the Bitaroo order.
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const response = await fetch(`${convexUrl}/cron/record-execution`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${cronSecret}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
 
-  if (!response.ok) {
-    console.error("Failed to record execution:", response.status);
-    return false;
+      if (response.ok) return true;
+
+      const retryable = response.status === 429 || response.status >= 500;
+      if (!retryable || attempt === 3) {
+        console.error("Failed to record execution:", response.status);
+        return false;
+      }
+    } catch (error) {
+      if (attempt === 3) {
+        console.error(
+          "Failed to record execution:",
+          error instanceof Error ? error.message : "Unknown error"
+        );
+        return false;
+      }
+    }
   }
 
-  return true;
+  return false;
 }
 
-async function upsertEncryptedKeysToConvex(convexUrl: string, cronSecret: string, payload: { encryptedApiKey: string; encryptedApiSecret: string }): Promise<void> {
-  const response = await fetch(`${convexUrl}/keys/upsert`, {
+async function compareAndSwapLegacyRotation(
+  convexUrl: string,
+  cronSecret: string,
+  payload: {
+    id: string;
+    expectedEncryptedApiKey: string;
+    expectedEncryptedApiSecret: string;
+    encryptedApiKey: string;
+    encryptedApiSecret: string;
+  },
+  signal: AbortSignal
+): Promise<void> {
+  const response = await fetch(`${convexUrl}/keys/rotate-legacy`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${cronSecret}`,
       "Content-Type": "application/json",
     },
     body: JSON.stringify(payload),
+    signal,
   });
 
-  if (!response.ok) {
+  // A stale save (409) or completed adoption (404) is an expected CAS loss.
+  if (!response.ok && response.status !== 409 && response.status !== 404) {
     console.error("Failed to rotate stored keys:", response.status);
+  }
+}
+
+async function compareAndSwapCredentialRotation(
+  convexUrl: string,
+  cronSecret: string,
+  payload: {
+    id: string;
+    userId: string;
+    expectedEncryptedApiKey: string;
+    expectedEncryptedApiSecret: string;
+    encryptedApiKey: string;
+    encryptedApiSecret: string;
+  },
+  signal: AbortSignal
+): Promise<void> {
+  const response = await fetch(`${convexUrl}/credentials/rotate`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${cronSecret}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+    signal,
+  });
+
+  // A 409 is an expected compare-and-swap loss to a newer credential save.
+  // Never retry it and never expose either ciphertext in logs.
+  if (!response.ok && response.status !== 409) {
+    console.error("Failed to rotate stored tenant credentials:", response.status);
+  }
+}
+
+export async function runBestEffortCredentialRotation(
+  rotation: (signal: AbortSignal) => Promise<void>,
+  timeoutMs = CREDENTIAL_ROTATION_TIMEOUT_MS
+): Promise<void> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    await rotation(controller.signal);
+  } catch {
+    // Key rotation is housekeeping after a credential has already authenticated.
+    // It must never invalidate plaintext, consume a claimed slot, or gate an order.
+    console.error("Credential rotation deferred");
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
 async function executeJob(
   job: DueJob,
   fullApiKey: string | null,
-  // Must never throw: a throw here would be reported as "no order placed" and re-armed
-  // for retry, which would double-buy.
   recordPurchase: (purchase: PurchasePayload) => Promise<void>
 ): Promise<ExecutionResult> {
   const { job: jobData, user, strategy } = job;
 
-  if (!user || !strategy || !fullApiKey) {
+  if (!user || !strategy || !fullApiKey || user.tradingEnabled === false) {
     // Credentials that cannot be decrypted do not heal on a retry; only a new key does.
     return {
       jobId: jobData._id,
       success: false,
       executed: false,
       rearmable: false,
-      error: "Missing user or strategy data",
+      error:
+        user?.tradingEnabled === false
+          ? "Trading is disabled for this user"
+          : "Missing user, strategy, or credential data",
     };
   }
 
@@ -244,9 +329,6 @@ async function executeJob(
     // Reconciliation costs several more Bitaroo calls inside a 60s function budget.
     // Record the order first so an overrun can never leave spent money unrecorded.
     await recordPurchase({
-      userId: jobData.userId,
-      strategyId: jobData.strategyId,
-      strategyType: strategy.type,
       amountAUD,
       price,
       btcReceived,
@@ -353,17 +435,95 @@ export async function GET(request: NextRequest) {
       }
 
       let fullApiKey: string | null = null;
+      let pendingCredentialRotation:
+        | ((signal: AbortSignal) => Promise<void>)
+        | null = null;
 
-      if (dueJob.user) {
+      if (
+        dueJob.user?.credentialSource === "exchangeCredentials" &&
+        dueJob.user.credentialId &&
+        dueJob.user.encryptedApiKey !== undefined &&
+        dueJob.user.encryptedApiSecret !== undefined &&
+        dueJob.user.verifiedAt !== undefined &&
+        dueJob.user.tradingEnabled === true
+      ) {
         try {
-          const keyIdRotated = rotateCiphertextIfNeeded(dueJob.user.encryptedApiKey);
-          const secretRotated = rotateCiphertextIfNeeded(dueJob.user.encryptedApiSecret);
+          const expectedEncryptedApiKey = dueJob.user.encryptedApiKey;
+          const expectedEncryptedApiSecret = dueJob.user.encryptedApiSecret;
+          const keyIdRotated = rotateCredentialCiphertextIfNeeded(
+            expectedEncryptedApiKey,
+            {
+              userId: dueJob.user._id,
+              credentialId: dueJob.user.credentialId,
+              purpose: "bitaroo_api_key",
+            }
+          );
+          const secretRotated = rotateCredentialCiphertextIfNeeded(
+            expectedEncryptedApiSecret,
+            {
+              userId: dueJob.user._id,
+              credentialId: dueJob.user.credentialId,
+              purpose: "bitaroo_api_secret",
+            }
+          );
           fullApiKey = `${keyIdRotated.plaintext}.${secretRotated.plaintext}`;
           if (keyIdRotated.rotatedCiphertext || secretRotated.rotatedCiphertext) {
-            await upsertEncryptedKeysToConvex(convexUrl, cronSecret, {
-              encryptedApiKey: keyIdRotated.rotatedCiphertext ?? dueJob.user.encryptedApiKey,
-              encryptedApiSecret: secretRotated.rotatedCiphertext ?? dueJob.user.encryptedApiSecret,
-            });
+            const rotationPayload = {
+              id: dueJob.user.credentialId,
+              userId: dueJob.user._id,
+              expectedEncryptedApiKey,
+              expectedEncryptedApiSecret,
+              encryptedApiKey:
+                keyIdRotated.rotatedCiphertext ?? expectedEncryptedApiKey,
+              encryptedApiSecret:
+                secretRotated.rotatedCiphertext ?? expectedEncryptedApiSecret,
+            };
+            pendingCredentialRotation = (signal) =>
+              compareAndSwapCredentialRotation(
+                convexUrl,
+                cronSecret,
+                rotationPayload,
+                signal
+              );
+          }
+        } catch (error) {
+          console.error(
+            "Failed to decrypt stored API credentials:",
+            error instanceof Error ? error.message : "Unknown error"
+          );
+          fullApiKey = null;
+        }
+      } else if (
+        dueJob.user?.credentialSource === "legacy" &&
+        dueJob.user.encryptedApiKey !== undefined &&
+        dueJob.user.encryptedApiSecret !== undefined
+      ) {
+        try {
+          const keyIdRotated = rotateCiphertextIfNeeded(
+            dueJob.user.encryptedApiKey
+          );
+          const secretRotated = rotateCiphertextIfNeeded(
+            dueJob.user.encryptedApiSecret
+          );
+          fullApiKey = `${keyIdRotated.plaintext}.${secretRotated.plaintext}`;
+          if (keyIdRotated.rotatedCiphertext || secretRotated.rotatedCiphertext) {
+            const rotationPayload = {
+              id: dueJob.user._id,
+              expectedEncryptedApiKey: dueJob.user.encryptedApiKey,
+              expectedEncryptedApiSecret: dueJob.user.encryptedApiSecret,
+              encryptedApiKey:
+                keyIdRotated.rotatedCiphertext ?? dueJob.user.encryptedApiKey,
+              encryptedApiSecret:
+                secretRotated.rotatedCiphertext ??
+                dueJob.user.encryptedApiSecret,
+            };
+            pendingCredentialRotation = (signal) =>
+              compareAndSwapLegacyRotation(
+                convexUrl,
+                cronSecret,
+                rotationPayload,
+                signal
+              );
           }
         } catch (error) {
           console.error(
@@ -375,18 +535,17 @@ export async function GET(request: NextRequest) {
       }
 
       const recordPurchase = async (purchase: PurchasePayload): Promise<void> => {
-        try {
-          await recordExecution(convexUrl, cronSecret, {
-            attemptKey: dueJob.attemptKey,
-            jobId: dueJob.job._id,
-            strategyId: dueJob.job.strategyId,
-            purchase,
-          });
-        } catch (error) {
-          console.error(
-            "Failed to record placed order:",
-            error instanceof Error ? error.message : "Unknown error"
-          );
+        const recorded = await recordExecution(convexUrl, cronSecret, {
+          attemptKey: dueJob.attemptKey,
+          jobId: dueJob.job._id,
+          purchase,
+        });
+
+        if (!recorded) {
+          // orderAttempted is already true, so executeJob will surface this as a
+          // non-rearmable failure. The final report can then finalize any pending
+          // row that one of the idempotent attempts may have committed.
+          throw new Error("Placed order could not be recorded");
         }
       };
 
@@ -396,19 +555,13 @@ export async function GET(request: NextRequest) {
       const payload: RecordExecutionPayload = {
         attemptKey: dueJob.attemptKey,
         jobId: dueJob.job._id,
+        finalize: true,
       };
-
-      if (dueJob.strategy) {
-        payload.strategyId = dueJob.job.strategyId;
-      }
 
       // Same attemptKey as the pre-reconciliation record, so this refines that attempt
       // rather than creating a second purchase row.
       if (dueJob.strategy && dueJob.user && result.executed && result.orderId !== undefined) {
         payload.purchase = {
-          userId: dueJob.job.userId,
-          strategyId: dueJob.job.strategyId,
-          strategyType: dueJob.strategy.type,
           amountAUD: result.amountAUD!,
           price: result.price!,
           btcReceived: result.btcReceived!,
@@ -443,6 +596,12 @@ export async function GET(request: NextRequest) {
       if (!recorded) {
         result.success = false;
         result.error = result.error ?? "Failed to record execution";
+      }
+
+      // Rotation runs only after the claimed attempt has executed and its final
+      // outcome has been reported. A timeout or network failure cannot skip a buy.
+      if (pendingCredentialRotation) {
+        await runBestEffortCredentialRotation(pendingCredentialRotation);
       }
     }
 

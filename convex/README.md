@@ -14,7 +14,7 @@ See https://docs.convex.dev/functions for more.
 | `/purchases/list` | GET | List purchases, newest first (`?limit=`, default 50) |
 | `/purchases/record` | POST | Insert a purchase |
 | `/cron/claim-due` | POST | **Claims** due jobs: advances each `nextRun` and stamps an `attemptKey` in one transaction, then returns them hydrated with user and strategy. Optional body `{ limit }` (default 25; the executor passes 1). |
-| `/cron/record-execution` | POST | Records the outcome of a claimed attempt. Body `{ attemptKey, strategyId?, purchase?, jobId?, failure?, rearmAt? }` - `attemptKey` is **required**. Repeating the same `attemptKey` never inserts a second purchase row: it patches the existing one, so the executor can record an order before reconciling it and refine it afterwards. |
+| `/cron/record-execution` | POST | Atomically records one claimed attempt. Body `{ jobId, attemptKey, finalize?, purchase?, failure?, rearmAt? }`; `jobId` and `attemptKey` are required. Tenant and strategy IDs are derived from the claimed job. Repeating the same attempt never inserts a second purchase row, and an exchange order ID cannot change within an attempt. |
 | `/ath` | GET | Read the stored all-time high (`{ athAUD: number \| null }`) |
 | `/ath` | POST | Raise the stored all-time high; rejects candidates more than 50% above the stored value unless `force: true` |
 | `/ath` | DELETE | Reset the stored all-time high: no query string clears it, `?athAUD=183000` sets an exact value |
@@ -27,13 +27,25 @@ Note that `claimDue` advances `nextRun` **before** any order is placed. That is 
 
 ### `record-execution` failure fields
 
-Three optional fields make failures visible and let a job be re-armed sooner than its next natural run. They exist because the claim advances `nextRun` immediately, so without them a run that failed before placing any order would silently wait a full interval and leave no trace of why.
+Three optional fields make failures visible, finalize an attempt, and let a job be re-armed sooner than its next natural run. They exist because the claim advances `nextRun` immediately, so without them a run that failed before placing any order would silently wait a full interval and leave no trace of why.
 
-- **`jobId`** - identifies the job to patch. Required whenever `failure` or `rearmAt` is sent; the `attemptKey` alone does not name a job.
+- **`jobId`** - identifies the claimed job and is always required. The mutation loads this job,
+  verifies its current `lastAttemptKey`, and derives purchase ownership from it.
+- **`finalize`** - marks the second, post-reconciliation report terminal. Finalized attempts accept
+  duplicate reports without changing data. A report with no purchase is terminal automatically.
 - **`failure: { error }`** - patches `lastError` / `lastErrorAt` on that job, surfaced by `/strategies/config`. A successful execution **clears** both (sets them to `undefined`), so a stale error never outlives the run that fixed it.
 - **`rearmAt`** - a timestamp to move `nextRun` back to. Applied only when it is a finite number, is greater than now, and is **strictly less than** the job's current `nextRun`. `recordOutcome` additionally caps consecutive re-arms at 3 within a 6-hour window (`rearmCount` / `lastRearmAt` on the job, cleared by a successful run), so a failure that cannot heal cannot loop on the hourly cron forever.
 
-The executor only sends `rearmAt` for failures that provably happened **before** the order request was sent; an ambiguous failure (timeout, dropped connection) may have left an order on the exchange and is never retried.
+Once a purchase exists for the attempt, `rearmAt` is ignored regardless of the caller's failure
+claim: that row proves the exchange request was sent. Purchase refinement is monotonic (`pending`
+may refine to a terminal status, and `partial` may refine to `filled`), so late reports cannot
+downgrade a fill or replace its `orderId`.
+
+The executor only sends `rearmAt` for failures that provably happened **before** the order request was sent; an ambiguous failure (timeout, dropped connection) may have left an order on the exchange and is never retried. Execution reporting itself is idempotent and has a bounded retry; order placement still has none.
+
+Deploy this contract in order: **Convex first, then Next.js**. The new endpoint accepts the old
+executor's extra tenant fields, but the old endpoint does not accept the new executor's tenant-free
+payload. Roll back in the reverse application order: **Next.js first, then Convex**.
 
 That last condition is the rule to preserve: **`nextRun` only ever moves earlier** here. `claimDue` is the sole path that advances it, inside the transaction that claims the attempt. If `record-execution` could also push `nextRun` forward, a late or duplicated report could postpone or skip a scheduled buy; clamping it to strictly-earlier means a bad `rearmAt` is ignored rather than acted on. Re-arming is safe because the job is only re-run once it is due again, and the claim still gates the order.
 

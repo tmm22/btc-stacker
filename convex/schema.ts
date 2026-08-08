@@ -4,10 +4,26 @@ import { strategyConfigValidator } from "./validators";
 
 export default defineSchema({
   users: defineTable({
+    // Legacy credential storage. These remain readable during the owner migration,
+    // but all new identities store credentials in exchangeCredentials instead.
+    encryptedApiKey: v.optional(v.string()),
+    encryptedApiSecret: v.optional(v.string()),
+    workosUserId: v.optional(v.string()),
+    email: v.optional(v.string()),
+    tradingEnabled: v.optional(v.boolean()),
+    createdAt: v.number(),
+  })
+    .index("by_workos_user_id", ["workosUserId"])
+    .index("by_email", ["email"]),
+
+  exchangeCredentials: defineTable({
+    userId: v.id("users"),
     encryptedApiKey: v.string(),
     encryptedApiSecret: v.string(),
+    verifiedAt: v.optional(v.number()),
     createdAt: v.number(),
-  }),
+    updatedAt: v.number(),
+  }).index("by_user", ["userId"]),
 
   strategies: defineTable({
     userId: v.id("users"),
@@ -22,7 +38,9 @@ export default defineSchema({
     enabled: v.boolean(),
     config: strategyConfigValidator,
     lastRun: v.optional(v.number()),
-  }).index("by_user", ["userId"]),
+  })
+    .index("by_user", ["userId"])
+    .index("by_user_and_type", ["userId", "type"]),
 
   purchases: defineTable({
     userId: v.id("users"),
@@ -43,6 +61,7 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_user_and_date", ["userId", "createdAt"])
+    .index("by_user_and_attempt_key", ["userId", "attemptKey"])
     .index("by_attempt_key", ["attemptKey"]),
 
   scheduledJobs: defineTable({
@@ -53,6 +72,7 @@ export default defineSchema({
     nextRun: v.number(),
     lastRun: v.optional(v.number()),
     lastAttemptKey: v.optional(v.string()),
+    lastAttemptFinalizedAt: v.optional(v.number()),
     lastError: v.optional(v.string()),
     lastErrorAt: v.optional(v.number()),
     rearmCount: v.optional(v.number()),
@@ -65,6 +85,7 @@ export default defineSchema({
   athState: defineTable({
     athAUD: v.number(),
     updatedAt: v.number(),
+    market: v.optional(v.string()),
   }),
 
   marketSnapshots: defineTable({
@@ -73,4 +94,17 @@ export default defineSchema({
     rsi14: v.optional(v.number()),
     timestamp: v.number(),
   }).index("by_timestamp", ["timestamp"]),
+
+  cronHealth: defineTable({
+    key: v.literal("executor"),
+    lastTriggerAt: v.number(),
+    lastHttpSuccessAt: v.optional(v.number()),
+    lastSuccessAt: v.optional(v.number()),
+    lastError: v.optional(v.string()),
+    lastErrorAt: v.optional(v.number()),
+    lastJobsProcessed: v.optional(v.number()),
+    lastFailedJobs: v.optional(v.number()),
+    lastBudgetExhausted: v.optional(v.boolean()),
+    lastResponseMalformed: v.optional(v.boolean()),
+  }).index("by_key", ["key"]),
 });
