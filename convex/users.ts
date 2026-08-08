@@ -62,6 +62,58 @@ export const getFirst = internalQuery({
   },
 });
 
+// Operator-only migration/acceptance inspection. This intentionally returns
+// presence flags and counts, never credential ciphertext or user email.
+export const inspectByWorkosUserId = internalQuery({
+  args: { workosUserId: v.string() },
+  handler: async (ctx, args) => {
+    const user = await ctx.db
+      .query("users")
+      .withIndex("by_workos_user_id", (q) =>
+        q.eq("workosUserId", args.workosUserId)
+      )
+      .unique();
+
+    if (!user) {
+      return null;
+    }
+
+    const [credentials, strategies, jobs, purchases] = await Promise.all([
+      ctx.db
+        .query("exchangeCredentials")
+        .withIndex("by_user", (q) => q.eq("userId", user._id))
+        .collect(),
+      ctx.db
+        .query("strategies")
+        .withIndex("by_user", (q) => q.eq("userId", user._id))
+        .collect(),
+      ctx.db
+        .query("scheduledJobs")
+        .withIndex("by_user", (q) => q.eq("userId", user._id))
+        .collect(),
+      ctx.db
+        .query("purchases")
+        .withIndex("by_user_and_date", (q) => q.eq("userId", user._id))
+        .collect(),
+    ]);
+
+    return {
+      userId: user._id,
+      tradingEnabled: user.tradingEnabled === true,
+      legacyCredentialFieldsPresent:
+        user.encryptedApiKey !== undefined ||
+        user.encryptedApiSecret !== undefined,
+      credentialCount: credentials.length,
+      verifiedCredentialCount: credentials.filter(
+        (credential) => credential.verifiedAt !== undefined
+      ).length,
+      strategyCount: strategies.length,
+      jobCount: jobs.length,
+      purchaseCount: purchases.length,
+    };
+  },
+});
+
 export const ensureForIdentity = internalMutation({
   args: {
     workosUserId: v.string(),

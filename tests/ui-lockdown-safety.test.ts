@@ -29,11 +29,12 @@ describe("migration UI lockdown", () => {
     expect(card).toContain("disabled={locked || !config.enabled || isExecuting}");
   });
 
-  test("quick-buy preserves a raw draft instead of coercing cleared input to zero", async () => {
+  test("quick-buy has no interactive order controls during migration", async () => {
     const source = await read("components/dashboard/quick-buy.tsx");
 
-    expect(source).toContain('useState("50")');
-    expect(source).toContain("setAmountDraft(e.target.value)");
-    expect(source).not.toMatch(/parseFloat\([^)]*\)\s*\|\|\s*0/);
+    expect(source).toContain("<Button disabled");
+    expect(source).toContain("Quick Buy unavailable during security migration");
+    expect(source).not.toContain("onClick");
+    expect(source).not.toContain("/api/bitaroo/orders");
   });
 });
