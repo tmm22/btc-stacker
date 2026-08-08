@@ -271,6 +271,14 @@ Failures that cannot heal on their own are not re-armed at all: undecryptable cr
 
 ## Security
 
+> **Status: single-user only, and not yet locked down.** There is currently no authentication, and
+> `POST /api/settings` is reachable anonymously, so anyone who finds the deployment can overwrite the
+> stored exchange credentials and rewrite the schedule. Do not share the URL, and do not let a second
+> person use this deployment until the work in [`MULTI-TENANT-PLAN.md`](./MULTI-TENANT-PLAN.md) is
+> done. That file also records the multi-tenant architecture decision (WorkOS AuthKit, invite-only)
+> and the legal/regulatory questions that must be answered before a second user.
+
+
 - **Encryption:** API keys are encrypted using AES-256-GCM before storage
 - **Local Storage:** Keys are stored in your browser, never on external servers
 - **Buy-Only:** The app only executes buy orders - it cannot sell or withdraw

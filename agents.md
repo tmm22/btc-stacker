@@ -11,6 +11,13 @@ been reintroduced by well-meaning refactors.
 
 **Runtime:** Bun (not Node.js/npm).
 
+> **⚠ The app currently has NO authentication and an open vulnerability.** `POST /api/settings` is
+> unauthenticated and every Convex route resolves the user as `users.getFirst()`, so a stranger can
+> overwrite the owner's exchange credentials and rewrite their schedule. See
+> [`MULTI-TENANT-PLAN.md`](./MULTI-TENANT-PLAN.md) for the full analysis and the phased fix — read it
+> before touching auth, credentials, or anything user-scoped, and do not re-litigate the decisions
+> recorded there without new information.
+
 ---
 
 ## Safety Invariants
