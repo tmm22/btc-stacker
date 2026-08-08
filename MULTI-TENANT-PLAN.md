@@ -10,7 +10,8 @@ owner allowlist are installed, and unused WorkOS MCP access is disabled. Bitaroo
 persistence/revocation, encryption-key rotation and authenticated acceptance checks remain. Phase 3
 adoption is still held until 2 September. Additive authenticated read queries, inert trading-policy
 guards, an additional manual-purchase lock, and an unwired server-only tenant credential resolver
-are implemented and tested on `codex/phase4-tenant-apis`, but are not deployed.
+plus recent-authentication gates are implemented and tested on `codex/phase4-tenant-apis`, but are
+not deployed.
 **Last updated:** 2026-08-09
 **Owner decision on scope:** build multi-tenant, ship **invite-only**, never open public signup.
 
@@ -422,6 +423,13 @@ Convex routes before rolling Next back.
       HTTPS Convex deployment hosts, verifies both returned IDs, requires verified v2 fields and
       decrypts with locator-derived AAD. It is intentionally unwired from every route and from the
       executor until the Phase 3/§8.1 sequence permits it.
+- [x] Server-only recent-authentication gates use AuthKit's signed `auth_time` with an inclusive
+      five-minute window, return a no-store RFC 9470 `401` before any future sensitive action, and
+      never carry/replay the original request. A separate authenticated GET accepts only three exact
+      dashboard destinations and uses `maxAge: 0` to force active authentication. Generic tenant
+      and stable exact-owner variants are separate so later multi-tenant authorization cannot
+      weaken invitation administration. The gates remain unwired from credential, strategy and
+      money routes until the post-adoption cutover.
 
 **Also worth doing:** publish the repo as a documented self-host / one-click deploy. That is the
 right answer for anyone outside the invite list — it moves key custody to them and drops them out of
@@ -482,6 +490,40 @@ Two costs not on the table:
 ---
 
 ## 11. Episode review log
+
+### 2026-08-09 — Recent-authentication foundation (local, action-unwired)
+
+**Implementation:** added a server-only five-minute recent-auth gate for future tenant-sensitive
+credential, schedule and manual-buy actions, plus a stable owner-only variant for invitation/access
+administration. The latter independently requires exactly one configured owner ID and exact subject
+equality before checking freshness, so broadening ordinary tenant access cannot weaken owner
+operations. Stale/missing/malformed/inconsistent `auth_time` results fail with a no-store RFC 9470
+`401` and a relative local link; AuthKit evaluation failures return no-store `503` without a loop.
+The authenticated, proxy-protected GET `/reauthenticate` accepts only `/dashboard`,
+`/dashboard/settings` or `/dashboard/strategies`, then calls WorkOS with `maxAge: 0`. It is GET-only,
+parses no body and never receives, stores, redirects with or replays an API key, strategy payload,
+amount, Convex mutation or order request. No sensitive route calls either gate yet.
+
+**Mandatory independent review:** three delegated reviewers checked the installed AuthKit 4.3.1 /
+WorkOS Node 10.9.0 behavior, RFC 9470 response, owner/tenant authorization separation, proxy and
+route layering, open-redirect resistance, all six financial Safety Invariants, and the complete
+diff. Review findings were fixed and rechecked: the first draft's injectable dependencies could
+bypass authentication; an invalid `authenticatedAt` paired with `isStale: false` was accepted; the
+external PKCE URL was initially generated inside the stale request; explicit GET-only/action-free
+and actual proxy-matcher regressions were missing; and the generic helper could have been mistaken
+for a permanent owner boundary. Final reviewers reported no remaining P0–P3 findings.
+
+**Verification:** focused review passed up to **23 tests / 168 assertions**; `bun test` passed
+**322 tests / 0 failures / 997 assertions**; root TypeScript passed when run serially after the
+production build (the first parallel run raced the build's `.next` type regeneration); Convex
+TypeScript and ESLint passed; `bun run build` passed all 23 routes; and `git diff --check` passed. No
+sell/withdraw capability, scheduler, order retry, claim/report change, money fallback, fee-blind
+balance check, secret logging or action replay was added.
+
+**Release decision:** approved only as local additive groundwork. The `/reauthenticate` endpoint and
+gates remain undeployed on this feature branch, and the gates remain action-unwired until Phase 3
+and the rolling Phase 4 cutover. WorkOS dashboard-team MFA/recovery, replacement Bitaroo credential
+and the external terms/legal/rate-limit gates remain open.
 
 ### 2026-08-09 — Server-only tenant credential boundary (local, unwired)
 
