@@ -9,8 +9,8 @@ WorkOS production is active and fully configured; all Vercel/Convex auth variabl
 owner allowlist are installed, and unused WorkOS MCP access is disabled. Bitaroo replacement-key
 persistence/revocation, encryption-key rotation and authenticated acceptance checks remain. Phase 3
 adoption is still held until 2 September. Additive authenticated read queries, inert trading-policy
-guards and an additional manual-purchase lock are implemented and tested on
-`codex/phase4-tenant-apis`, but are not deployed.
+guards, an additional manual-purchase lock, and an unwired server-only tenant credential resolver
+are implemented and tested on `codex/phase4-tenant-apis`, but are not deployed.
 **Last updated:** 2026-08-09
 **Owner decision on scope:** build multi-tenant, ship **invite-only**, never open public signup.
 
@@ -415,6 +415,13 @@ Convex routes before rolling Next back.
 - [x] `POST /api/purchases` and Quick Buy are locally disabled so browser-bearer removal cannot
       expose an unscoped manual-history write or a misleading money control. Do not deploy this
       feature branch until the mandatory episode review below is recorded.
+- [x] A fresh server-only `ConvexHttpClient` is created for each WorkOS access token; it is never
+      shared between requests. A public authenticated credential locator returns only the exact
+      tenant/credential IDs and verification flag, never ciphertext. The separate server-only
+      resolver reads ciphertext through the existing `CRON_SECRET` channel, requires paired root
+      HTTPS Convex deployment hosts, verifies both returned IDs, requires verified v2 fields and
+      decrypts with locator-derived AAD. It is intentionally unwired from every route and from the
+      executor until the Phase 3/§8.1 sequence permits it.
 
 **Also worth doing:** publish the repo as a documented self-host / one-click deploy. That is the
 right answer for anyone outside the invite list — it moves key custody to them and drops them out of
@@ -475,6 +482,39 @@ Two costs not on the table:
 ---
 
 ## 11. Episode review log
+
+### 2026-08-09 — Server-only tenant credential boundary (local, unwired)
+
+**Implementation:** added a fresh-per-request authenticated Convex client, a public exact-subject
+credential locator that returns no ciphertext, and a server-only credential resolver. The resolver
+keeps the WorkOS bearer on the `.convex.cloud` query channel and `CRON_SECRET` on the paired
+`.convex.site` server channel; rejects split deployments, insecure/non-root hosted URLs, missing or
+unverified rows, pending/legacy/malformed/tampered/field-swapped ciphertext and foreign user or
+credential IDs; and builds v2 AAD only from the authenticated locator. Both secret-capable modules
+carry Next's `server-only` boundary. No route, UI, cron, executor, schema, schedule, order or
+deployment configuration imports this foundation yet. Code generation uploaded only to the
+development deployment; production Convex and Vercel were not changed.
+
+**Mandatory independent review:** three delegated reviewers checked current WorkOS 4.3.1, Convex
+1.43.0 and Next server-only guidance; tenant isolation and secret-channel separation; every
+financial Safety Invariant; and the complete tracked/untracked diff. Their initial blockers were
+fixed before approval: a Bun mock tuple broke root TypeScript/build; hosted deployment matching
+accepted an insecure actions scheme; server-only markers were missing; and the executor-unwired
+state lacked a regression test. The corrected diff adds HTTPS/root/no-credentials-query-hash-port
+validation, loopback-only local HTTP, explicit server-only markers, malformed and wrong-ID cases,
+and a source guard forbidding any post-claim `/credentials/get` call. Final reviews reported no
+remaining P0–P3 findings.
+
+**Verification:** focused reviewer suites passed (up to **72 tests / 229 assertions**); `bun test`
+passed **309 tests / 0 failures / 866 assertions**; root and Convex TypeScript passed; ESLint passed;
+`bun run build` passed all 22 routes; `bunx convex codegen` passed; and `git diff --check` passed. No
+sell/withdraw capability, scheduler, order retry, money fallback, fee-blind balance check, secret
+logging or browser credential exposure was added.
+
+**Release decision:** approved only as local additive groundwork. It remains undeployed and unwired
+until Phase 3 finishes after the September 1 execution and the rolling Phase 4 cutover reaches the
+server-read deployment. Existing WorkOS MFA/recovery, replacement Bitaroo credential and external
+terms/legal/rate-limit gates remain open.
 
 ### 2026-08-09 — Pre-September tenant-read foundation and security operations
 

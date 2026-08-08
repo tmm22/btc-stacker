@@ -253,6 +253,9 @@ describe("authenticated tenant queries", () => {
     const account = await t
       .withIdentity({ subject: "user_owner" })
       .query(api.tenantQueries.getAccountState, {});
+    const locator = await t
+      .withIdentity({ subject: "user_owner" })
+      .query(api.tenantQueries.getCredentialLocator, {});
     const inspection = await t.query(internal.users.inspectByWorkosUserId, {
       workosUserId: "user_owner",
     });
@@ -260,6 +263,11 @@ describe("authenticated tenant queries", () => {
     expect(account).toEqual({
       tradingEnabled: false,
       credentialPresent: true,
+      credentialVerified: true,
+    });
+    expect(locator).toEqual({
+      userId,
+      credentialId: expect.any(String),
       credentialVerified: true,
     });
     expect(inspection).toMatchObject({
@@ -272,7 +280,7 @@ describe("authenticated tenant queries", () => {
       jobCount: 0,
       purchaseCount: 0,
     });
-    expect(JSON.stringify({ account, inspection })).not.toContain("cipher-");
+    expect(JSON.stringify({ account, locator, inspection })).not.toContain("cipher-");
   });
 
   test("purchase limits are bounded", async () => {

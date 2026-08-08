@@ -17,6 +17,26 @@ export const getAccountState = authenticatedQuery({
   },
 });
 
+// This locator is safe to call with the user's WorkOS token: document IDs are
+// not secrets, and no credential ciphertext crosses the public Convex boundary.
+// The Next server uses the result to bind its separate server-secret read to the
+// exact authenticated tenant and credential row.
+export const getCredentialLocator = authenticatedQuery({
+  args: {},
+  handler: async (ctx) => {
+    const credential = await ctx.db
+      .query("exchangeCredentials")
+      .withIndex("by_user", (q) => q.eq("userId", ctx.tenant._id))
+      .unique();
+
+    return {
+      userId: ctx.tenant._id,
+      credentialId: credential?._id ?? null,
+      credentialVerified: credential?.verifiedAt !== undefined,
+    };
+  },
+});
+
 export const listStrategies = authenticatedQuery({
   args: {},
   handler: async (ctx) => {
