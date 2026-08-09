@@ -10,6 +10,7 @@
 
 import type * as admin from "../admin.js";
 import type * as athState from "../athState.js";
+import type * as credentialUseAudit from "../credentialUseAudit.js";
 import type * as cronHealth from "../cronHealth.js";
 import type * as cronHealthState from "../cronHealthState.js";
 import type * as cronTrigger from "../cronTrigger.js";
@@ -35,6 +36,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   admin: typeof admin;
   athState: typeof athState;
+  credentialUseAudit: typeof credentialUseAudit;
   cronHealth: typeof cronHealth;
   cronHealthState: typeof cronHealthState;
   cronTrigger: typeof cronTrigger;

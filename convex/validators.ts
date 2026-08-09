@@ -1,5 +1,40 @@
 import { v } from "convex/values";
 
+export const credentialUseSourceValidator = v.union(
+  v.literal("legacy_user"),
+  v.literal("exchange_credential")
+);
+
+export const credentialUseOperationValidator = v.union(
+  v.literal("balances_read"),
+  v.literal("orderbook_read"),
+  v.literal("orders_read"),
+  v.literal("trades_read"),
+  v.literal("buy_order_create"),
+  v.literal("order_cancel")
+);
+
+export const credentialUseContextValidator = v.union(
+  v.literal("scheduled_strategy"),
+  v.literal("manual_strategy"),
+  v.literal("credential_verification"),
+  v.literal("balance_view"),
+  v.literal("market_view"),
+  v.literal("orders_view"),
+  v.literal("trades_view"),
+  v.literal("order_reconciliation")
+);
+
+export const credentialUseEventValidator = v.object({
+  userId: v.id("users"),
+  credentialSource: credentialUseSourceValidator,
+  exchangeCredentialId: v.optional(v.id("exchangeCredentials")),
+  useId: v.string(),
+  operation: credentialUseOperationValidator,
+  context: credentialUseContextValidator,
+  occurredAt: v.number(),
+});
+
 // Every field is optional because clearing a field in the dashboard stores it as
 // absent rather than as a default. Execution treats an absent amount as "never buy"
 // and an absent multiplier as 1x, so the stored config is exactly what was configured.

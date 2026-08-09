@@ -12,8 +12,9 @@ with the legacy decrypt key deliberately retained through the credential cycle a
 Bitaroo replacement-key persistence and old-key revocation are not yet proven. Phase 3 adoption is
 still held until 2 September. Additive authenticated read queries, inert trading-policy guards, an
 additional manual-purchase lock, an unwired server-only tenant credential resolver and recent-auth
-gates, and a pure invite-only access policy are implemented and tested on
-`codex/phase4-tenant-apis`, but are not deployed.
+gates, a pure invite-only access policy, and an additive credential-use audit ledger with an
+authenticated sanitized reader and write/exchange integration still unwired are implemented and
+tested on `codex/phase4-tenant-apis`, but are not deployed.
 **Last updated:** 2026-08-09
 **Owner decision on scope:** build multi-tenant, ship **invite-only**, never open public signup.
 
@@ -442,6 +443,17 @@ Convex routes before rolling Next back.
       evidence must be fetched server-side, then all database uniqueness/empty-state checks,
       provisioning and the grant transition must run in one Convex OCC mutation with concurrent
       replay tests; the pure contract is not an atomicity substitute.
+- [x] An additive credential-use audit table has an internal-only, bounded, OCC/idempotent batch
+      writer and an authenticated, exact-tenant, bounded paginated reader that exposes only fixed
+      source/operation/context metadata and timestamps. The writer and all Bitaroo/credential/
+      execution integration remain unwired. The future observer must create a fresh `useId` for
+      each low-level Authorization-bearing fetch dispatch attempt, including each read retry, while
+      delivery retries reuse that event. This is best-effort operational evidence, not proof that
+      Bitaroo received the request, and audit delivery must never control order retry, claim,
+      reporting, rearm or execution outcome. Retention is **90 days from `recordedAt`**; before
+      wiring, add a bounded internal/manual purge path using `by_recorded_at`, with no new scheduler
+      and no dependency from trading behavior. The main Phase 4 audit checkbox remains open until
+      fetch instrumentation, retention enforcement and their own episode review are complete.
 
 **Also worth doing:** publish the repo as a documented self-host / one-click deploy. That is the
 right answer for anyone outside the invite list — it moves key custody to them and drops them out of
@@ -502,6 +514,45 @@ Two costs not on the table:
 ---
 
 ## 11. Episode review log
+
+### 2026-08-09 — Credential-use audit foundation (local, write/exchange-unwired)
+
+**Implementation:** added an append-only `credentialUseAuditEvents` table with global delivery-key,
+tenant/time and retention indexes; closed source, operation and context enums; an internal-only
+batch mutation; and a public authenticated sanitized reader. A use is designed as one low-level
+Bitaroo fetch dispatch attempt carrying Authorization, so a read retry receives a new UUID while
+redelivery of the same audit event reuses it. The mutation validates batch/UUID/timestamp bounds,
+the exact operation/context matrix, exact legacy-versus-tenant credential ownership, source
+chronology and impossible/malformed persisted timestamps. Indexed read-before-insert makes exact
+redelivery idempotent under Convex OCC; conflicting reuse aborts the transaction. Public pagination
+derives the WorkOS tenant, caps rows/bytes and omits user, credential and delivery IDs plus all
+credential, request, response, money, order, error and network metadata. Only this sanitized reader
+is generated publicly; no exchange, credential, route, UI, cron, executor or script calls the
+writer. A 90-day retention decision is recorded in §8.2, but purge implementation is a mandatory
+pre-wiring gate.
+
+**Mandatory independent review:** three delegated reviewers checked current Convex 1.43 pagination,
+authentication and OCC behavior, the complete schema/generated/public/internal surface, privacy and
+tenant isolation, malformed persisted state, cursor reuse, audit meaning and every financial Safety
+Invariant. Findings fixed before approval included a cursor test that swallowed its own assertion;
+the missing current order-cancellation taxonomy; unconstrained operation/context pairings;
+backdating before a credential source existed; non-finite/zero persisted creation timestamps;
+validator-level buy-only guard coverage; and wording that incorrectly called the authenticated
+reader runtime-unwired. Final reviewers reported no remaining P0–P3 findings.
+
+**Verification:** focused audit suites passed **15 tests / 239 assertions**; `bun test` passed
+**352 tests / 0 failures / 1,448 assertions**; root TypeScript passed serially after the production
+build, Convex TypeScript and ESLint passed, `bun run build` passed all 23 routes, Convex codegen
+passed against development, and `git diff --check` passed. Development bindings/functions were
+refreshed; production Convex, Vercel, Bitaroo, credentials, schedules, claims and orders were not
+touched. No sell/withdraw workflow, scheduler, ambiguous order retry, claim/report/rearm change,
+money fallback, fee-blind balance check or secret logging was added.
+
+**Release decision:** approved only as an additive local foundation. The feature branch remains
+undeployed and audit writes remain uncalled. Before runtime wiring, define the no-await observer at
+the low-level authorized fetch boundary, bounded non-controlling delivery and 90-day purge path,
+then independently review fault injection proving audit failure cannot resend or reinterpret an
+order or alter claim/report/rearm behavior.
 
 ### 2026-08-09 — Invite-only access policy (local, runtime-unwired)
 
