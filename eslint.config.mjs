@@ -13,8 +13,16 @@ const eslintConfig = defineConfig([
         {
           patterns: [
             {
-              group: ["**/_generated/server"],
+              group: ["**/_generated/server", "**/_generated/server.js"],
               importNames: ["query", "mutation", "action"],
+              message:
+                "Use the authenticated tenant builders; raw public Convex functions are forbidden.",
+            },
+            {
+              // _generated/server re-exports these verbatim, so importing them directly
+              // produces an identical PUBLIC function while sidestepping the rule above.
+              group: ["convex/server"],
+              importNames: ["queryGeneric", "mutationGeneric", "actionGeneric"],
               message:
                 "Use the authenticated tenant builders; raw public Convex functions are forbidden.",
             },
