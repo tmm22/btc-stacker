@@ -125,9 +125,24 @@ describe("recent authentication gate", () => {
         authenticatedAt,
         isStale: false,
       }));
-      await expect(requireRecentApiUser("schedule")).resolves.toBe(user);
+      await expect(requireRecentApiUser("schedule")).resolves.toEqual({
+        user,
+        authenticatedAt: authenticatedAt.getTime(),
+      });
     }
     expect(checkRecentAuthMock).toHaveBeenCalledWith({ maxAge: 300 });
+  });
+
+  test("returns WorkOS authentication evidence through the exact-owner gate", async () => {
+    const authenticatedAt = new Date(1_234_567);
+    checkRecentAuthMock.mockImplementationOnce(async () => ({
+      authenticatedAt,
+      isStale: false,
+    }));
+    await expect(requireRecentOwnerApiUser("schedule")).resolves.toEqual({
+      user,
+      authenticatedAt: authenticatedAt.getTime(),
+    });
   });
 
   test("missing, malformed, inconsistent, and stale results fail closed", async () => {

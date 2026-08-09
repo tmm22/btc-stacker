@@ -12,6 +12,7 @@ describe("recent-auth foundation remains inert", () => {
     const source = await read("lib/recent-auth.ts");
     expect(source).toContain('import "server-only"');
     expect(source).toContain("checkRecentAuth");
+    expect(source).toContain("authenticatedAt: recent.authenticatedAt.getTime()");
     expect(source).not.toContain("apiKey");
     expect(source).not.toContain("amountAUD");
     expect(source).not.toContain("executeStrategy");

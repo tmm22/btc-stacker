@@ -30,6 +30,11 @@ interface RecentAuthResult {
   isStale: boolean;
 }
 
+export interface RecentAuthenticatedUser {
+  user: AuthenticatedUser;
+  authenticatedAt: number;
+}
+
 async function defaultCheckRecentAuth(options: { maxAge: number }) {
   const { checkRecentAuth } = await import("@workos-inc/authkit-nextjs");
   return await checkRecentAuth(options);
@@ -55,7 +60,9 @@ export function sanitizeReauthenticationReturnTo(
   return returnTo;
 }
 
-function validRecentAuth(result: RecentAuthResult): boolean {
+function validRecentAuth(
+  result: RecentAuthResult
+): result is { authenticatedAt: Date; isStale: false } {
   return (
     result.isStale === false &&
     result.authenticatedAt instanceof Date &&
@@ -72,7 +79,7 @@ function validRecentAuth(result: RecentAuthResult): boolean {
  */
 export async function requireRecentApiUser(
   intent: RecentAuthIntent
-): Promise<AuthenticatedUser | NextResponse> {
+): Promise<RecentAuthenticatedUser | NextResponse> {
   return await requireRecentUser(intent, false);
 }
 
@@ -83,14 +90,14 @@ export async function requireRecentApiUser(
  */
 export async function requireRecentOwnerApiUser(
   intent: RecentAuthIntent
-): Promise<AuthenticatedUser | NextResponse> {
+): Promise<RecentAuthenticatedUser | NextResponse> {
   return await requireRecentUser(intent, true);
 }
 
 async function requireRecentUser(
   intent: RecentAuthIntent,
   ownerOnly: boolean
-): Promise<AuthenticatedUser | NextResponse> {
+): Promise<RecentAuthenticatedUser | NextResponse> {
   const returnTo = getRecentAuthReturnPath(intent);
   const auth = await requireApiUser();
   if (isAuthErrorResponse(auth)) {
@@ -137,7 +144,12 @@ async function requireRecentUser(
   }
 
   if (validRecentAuth(recent)) {
-    return auth;
+    return {
+      user: auth,
+      // This timestamp is derived only from WorkOS checkRecentAuth evidence.
+      // Future action adapters must never replace it with request data or now.
+      authenticatedAt: recent.authenticatedAt.getTime(),
+    };
   }
 
   const reauthenticate = `/reauthenticate?returnTo=${encodeURIComponent(returnTo)}`;

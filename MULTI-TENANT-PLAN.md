@@ -5,13 +5,15 @@ to Convex production and `btc-stacker.vercel.app` after independent review. Anon
 human APIs now fail closed; the write/manual-trade controls remain 405-locked. All six scheduled
 jobs matched the baseline before Convex, after Convex and after Next deployment. The exact owner
 remains inactive pending dashboard-team MFA and first sign-in.
-WorkOS production is active and fully configured; all Vercel/Convex auth variables and the exact
-owner allowlist are installed, and unused WorkOS MCP access is disabled. Bitaroo replacement-key
-persistence/revocation, encryption-key rotation and authenticated acceptance checks remain. Phase 3
-adoption is still held until 2 September. Additive authenticated read queries, inert trading-policy
-guards, an additional manual-purchase lock, and an unwired server-only tenant credential resolver
-plus recent-authentication gates are implemented and tested on `codex/phase4-tenant-apis`, but are
-not deployed.
+WorkOS production AuthKit is active and configured; all Vercel/Convex auth variables and the exact
+owner allowlist are installed, and unused WorkOS MCP access is disabled. Dashboard-team MFA and
+recovery-procedure confirmation remain open. The encryption key ring is rotated and verified,
+with the legacy decrypt key deliberately retained through the credential cycle and adoption.
+Bitaroo replacement-key persistence and old-key revocation are not yet proven. Phase 3 adoption is
+still held until 2 September. Additive authenticated read queries, inert trading-policy guards, an
+additional manual-purchase lock, an unwired server-only tenant credential resolver and recent-auth
+gates, and a pure invite-only access policy are implemented and tested on
+`codex/phase4-tenant-apis`, but are not deployed.
 **Last updated:** 2026-08-09
 **Owner decision on scope:** build multi-tenant, ship **invite-only**, never open public signup.
 
@@ -430,6 +432,15 @@ Convex routes before rolling Next back.
       and stable exact-owner variants are separate so later multi-tenant authorization cannot
       weaken invitation administration. The gates remain unwired from credential, strategy and
       money routes until the post-adoption cutover.
+- [x] A pure, runtime-unwired invite-access policy models only application-wide WorkOS invitations,
+      requires exact owner approval backed by server-derived recent-auth evidence, binds acceptance
+      to WorkOS `accepted_user_id` and the authenticated profile, and can provision only a new or
+      provably empty tenant with `tradingEnabled: false`. Accepted, revoked and expired grants are
+      terminal; delayed terminal observations reconcile from authoritative vendor timestamps, and
+      expiry requires a matching vendor `expired` snapshot. Runtime, operational-script and root
+      entry-point scans preserve the unwired boundary. Before adoption, all vendor reads,
+      uniqueness/empty-state checks, provisioning and the grant transition must be one Convex OCC
+      mutation with concurrent replay tests; the pure contract is not an atomicity substitute.
 
 **Also worth doing:** publish the repo as a documented self-host / one-click deploy. That is the
 right answer for anyone outside the invite list — it moves key custody to them and drops them out of
@@ -490,6 +501,43 @@ Two costs not on the table:
 ---
 
 ## 11. Episode review log
+
+### 2026-08-09 — Invite-only access policy (local, runtime-unwired)
+
+**Implementation:** added a pure invite-access state machine for future owner approval, acceptance,
+revocation and expiry. Approval requires the exact configured owner and the WorkOS-derived
+authentication timestamp within an inclusive five-minute window. Only application-wide
+invitations (`organizationId` and `roleSlug` both null) are accepted; this scope is persisted and
+revalidated with the full finite timestamp proof on every transition. Acceptance binds WorkOS's
+authoritative `accepted_user_id` to the current authenticated subject, uses the authenticated
+profile email only as metadata, and emits only subject, email and literal `tradingEnabled: false`.
+Any existing trading, legacy credential, credential-row, strategy, job or purchase state blocks
+provisioning. Delayed accepted/revoked observations remain reconcilable, while expiry requires the
+matching authoritative expired snapshot. The exact-owner recent-auth helper now carries its
+WorkOS-derived `authenticatedAt` evidence instead of discarding it. No route, UI, Convex function,
+operational script or executor imports the policy.
+
+**Mandatory independent review:** three delegated reviewers checked the installed WorkOS Node
+10.9.0 invitation shape and current WorkOS invitation/reauthentication documentation, authorization
+and replay behavior, malformed/deserialized inputs, tenant-state isolation, integration sequencing,
+all six financial Safety Invariants and the complete diff. Findings fixed before approval included
+incomplete persisted-grant validation; missing application-versus-organization scope; delayed
+accepted/revoked lockout; local-clock-only expiry; discarded auth-time provenance; truthy instead
+of exact-false tenant evidence; incomplete terminal replay coverage; and incomplete app/component/
+Convex/library/script/root unwired scans. Final reviewers reported no remaining P0–P3 findings.
+
+**Verification:** focused invite and recent-auth suites passed **28 tests / 342 assertions**;
+`bun test` passed **337 tests / 0 failures / 1,208 assertions**; root TypeScript passed serially
+after the build, Convex TypeScript and ESLint passed, `bun run build` passed all 23 routes, and
+`git diff --check` passed. No production, Convex-production, exchange, credential, schedule, claim,
+order or other real-money call was made. No sell/withdraw capability, second scheduler, ambiguous
+order retry, falsy money fallback, fee-blind balance check or secret logging was added.
+
+**Release decision:** approved only as local additive policy groundwork. It remains runtime-unwired
+and the feature branch remains undeployed. Runtime adoption is blocked until Phase 3 and must fetch
+vendor/auth evidence server-side and atomically perform grant/invite/user uniqueness, exact-user
+tenant inspection, empty-state validation, provisioning and transition in one Convex mutation with
+concurrent replay coverage.
 
 ### 2026-08-09 — Recent-authentication foundation (local, action-unwired)
 
