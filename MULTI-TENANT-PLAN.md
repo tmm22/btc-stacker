@@ -438,9 +438,10 @@ Convex routes before rolling Next back.
       provably empty tenant with `tradingEnabled: false`. Accepted, revoked and expired grants are
       terminal; delayed terminal observations reconcile from authoritative vendor timestamps, and
       expiry requires a matching vendor `expired` snapshot. Runtime, operational-script and root
-      entry-point scans preserve the unwired boundary. Before adoption, all vendor reads,
-      uniqueness/empty-state checks, provisioning and the grant transition must be one Convex OCC
-      mutation with concurrent replay tests; the pure contract is not an atomicity substitute.
+      entry-point scans preserve the unwired boundary. Before adoption, vendor and authentication
+      evidence must be fetched server-side, then all database uniqueness/empty-state checks,
+      provisioning and the grant transition must run in one Convex OCC mutation with concurrent
+      replay tests; the pure contract is not an atomicity substitute.
 
 **Also worth doing:** publish the repo as a documented self-host / one-click deploy. That is the
 right answer for anyone outside the invite list — it moves key custody to them and drops them out of
