@@ -1,6 +1,6 @@
 # BTC Stacker
 
-Automated Bitcoin accumulation app for Bitaroo Exchange using proven, backtested strategies.
+Automated Bitcoin accumulation app for Bitaroo Exchange using six configurable strategies.
 
 ## Features
 
@@ -13,9 +13,12 @@ Automated Bitcoin accumulation app for Bitaroo Exchange using proven, backtested
   - Volatility Scaling - Buy more when the market is unusually turbulent
 
 - **Bitaroo Integration:** Direct API connection to Australia's Bitcoin exchange
-- **Secure:** API keys encrypted with AES-256-GCM, stored locally
-- **Buy-Only:** Cannot sell or withdraw - your Bitcoin stays safe
-- **Scheduled & Manual:** Automate purchases or execute on-demand
+- **Encrypted credentials:** Exchange credentials are AES-256-GCM encrypted at rest; the current
+  production migration keeps credential writes locked while server-only tenant custody is reviewed
+- **Buy-Only application:** BTC Stacker rejects sell and withdrawal operations, but a leaked Bitaroo
+  key could still be used outside the app; use a withdrawal-disabled key
+- **Scheduled execution:** Automated purchases continue; manual execution stays locked during the
+  authentication and tenancy migration
 
 ## Quick Start
 
@@ -53,6 +56,16 @@ NEXT_PUBLIC_CONVEX_URL=https://your-project.convex.cloud
 
 # Secret for cron job authentication
 CRON_SECRET=$(openssl rand -hex 32)
+
+# WorkOS AuthKit production/staging application values
+WORKOS_CLIENT_ID=client_...
+WORKOS_API_KEY=sk_...
+WORKOS_COOKIE_PASSWORD=$(openssl rand -base64 32)
+WORKOS_COOKIE_SAMESITE=strict
+NEXT_PUBLIC_WORKOS_REDIRECT_URI=http://localhost:3000/callback
+
+# Exactly one stable owner subject until tenant routing ships
+WORKOS_ALLOWED_USER_IDS=user_...
 ```
 
 Convex HTTP actions (the routes in `convex/http.ts`) are served on the deployment's `.convex.site` domain, while the client SDK uses `.convex.cloud`. If `CONVEX_URL` is set to a `.convex.cloud` URL the app auto-rewrites it to `.convex.site` as a fallback.
@@ -73,12 +86,13 @@ bun dev
 
 Open [http://localhost:3000](http://localhost:3000)
 
-### 6. Connect Bitaroo
+### 6. Bitaroo connection status
 
-1. Log in to [trade.bitaroo.com.au](https://trade.bitaroo.com.au)
-2. Go to Account → API Keys
-3. Generate a new API key with read + trade permissions
-4. Enter your Key ID and Secret in the app's Settings page
+General credential connection is intentionally unsupported while Settings and tenant credential
+writes are locked. Do not use the pre-migration single-owner legacy installer as a self-host or
+tenant-onboarding flow. The reviewed cutover remains tracked in
+[`MULTI-TENANT-PLAN.md`](./MULTI-TENANT-PLAN.md); no second user may connect a key until Bitaroo
+confirms withdrawal-disabled order keys and the legal/external gates are complete.
 
 ## Strategies Explained
 
@@ -210,26 +224,31 @@ Be aware of the tradeoff: in backtesting this was the most complementary signal 
 | Route | Method | Description |
 |-------|--------|-------------|
 | `/api/bitaroo/balance` | GET | Fetch AUD/BTC balances |
-| `/api/bitaroo/orders` | GET/POST/DELETE | Manage orders |
+| `/api/bitaroo/orders` | GET | Read orders; POST/DELETE are migration-locked with 405 |
 | `/api/bitaroo/market` | GET | Get price and indicators |
 | `/api/bitaroo/trades` | GET | Fetch trade history |
-| `/api/strategies/execute` | POST | Execute a strategy |
-| `/api/strategies/sync` | POST | Sync strategy configs to Convex |
+| `/api/strategies/execute` | POST | Migration-locked with 405 |
+| `/api/strategies/sync` | POST | Migration-locked with 405 |
 | `/api/strategies/config` | GET | Read the strategy configs and schedules actually stored in Convex |
-| `/api/purchases` | GET/POST | Purchase history / record a purchase |
+| `/api/purchases` | GET | Purchase history; POST is migration-locked with 405 |
 | `/api/cron` | GET | Strategy executor, invoked hourly by the Convex cron |
-| `/api/settings` | POST | Save/test API keys |
+| `/api/settings` | POST | Migration-locked with 405 |
 | `/api/health` | GET | Health check endpoint |
 
 ### Strategy Sync
 
-Saving strategies in the dashboard posts them to `/api/strategies/sync`, which derives a cron expression and next run time from each strategy's frequency and forwards them to Convex. Convex upserts the strategy and its scheduled job, so the hourly Convex cron has something to execute - strategies that are never synced are never run.
+Strategy editing and `/api/strategies/sync` are currently locked during the tenancy migration. The
+reviewed target flow will authenticate the exact tenant, derive an allowlisted cron expression and
+next run on the server, and then upsert that tenant's strategy and scheduled job. Existing production
+schedules continue to run; browser-only edits are not authoritative and cannot change them.
 
 ### Verifying your schedule
 
 The Strategies page hydrates from Convex via `GET /api/strategies/config`, so the values on screen are the ones that will actually be executed: the stored config, the derived cron expression, and each strategy's real next run, last run and last error. `localStorage` is only a fallback for the first paint and for when Convex cannot be reached; it is never the source of truth, and a value that exists only in `localStorage` has not been scheduled.
 
-Check this page after saving. If a strategy shows a next run of "never" it was not synced, and if it shows a last error that error is why the most recent scheduled run did not buy.
+Use this page for read-only schedule inspection during the migration. If a strategy shows a next run
+of "never", it was not scheduled; a displayed last error explains why the most recent scheduled run
+did not buy. Do not try to repair it by invoking cron or manually replaying an order.
 
 **A strategy that is enabled with an amount of 0, or with no amount at all, will never buy.** Both are honoured literally as "do not buy" rather than being replaced by a default, so the strategy runs on schedule and places nothing. Clearing an amount field stores it as unset - the page then shows it as unset and warns that the strategy will never buy, and it stays unset on reload. Confirm the amount shown here is the amount you intended.
 
@@ -237,7 +256,9 @@ An unset tier multiplier (RSI, drawdown, volatility) or an unset 200MA multiplie
 
 ### Purchases
 
-`/api/purchases` returns purchase history (`GET`, optional `?limit=`, newest first) and records a manual purchase (`POST` with `strategyType`, `amountAUD`, `price`, `btcReceived`, `orderId`, `status`). Both proxy to Convex and require the encrypted API key header.
+`GET /api/purchases` returns purchase history (optional `?limit=`, newest first) after owner
+authentication and the temporary encrypted browser-key check. `POST /api/purchases` is locked with
+`405` until the user-bound server-side cutover; manual purchase records cannot be added from the UI.
 
 ## Scheduling & Timezones
 
@@ -271,18 +292,25 @@ Failures that cannot heal on their own are not re-armed at all: undecryptable cr
 
 ## Security
 
-> **Status: single-user only, and not yet locked down.** There is currently no authentication, and
-> `POST /api/settings` is reachable anonymously, so anyone who finds the deployment can overwrite the
-> stored exchange credentials and rewrite the schedule. Do not share the URL, and do not let a second
-> person use this deployment until the work in [`MULTI-TENANT-PLAN.md`](./MULTI-TENANT-PLAN.md) is
-> done. That file also records the multi-tenant architecture decision (WorkOS AuthKit, invite-only)
-> and the legal/regulatory questions that must be answered before a second user.
+> **Status: authenticated single-owner production; multi-tenant cutover incomplete.** WorkOS AuthKit
+> and the exact owner allowlist are deployed. Anonymous human routes fail closed, and credential,
+> order, strategy and manual-purchase writes remain locked. Additive tenant foundations are being
+> implemented on a separate, undeployed branch. Do not invite a second person until every gate in
+> [`MULTI-TENANT-PLAN.md`](./MULTI-TENANT-PLAN.md) is complete.
 
 
-- **Encryption:** API keys are encrypted using AES-256-GCM before storage
-- **Local Storage:** Keys are stored in your browser, never on external servers
-- **Buy-Only:** The app only executes buy orders - it cannot sell or withdraw
-- **No Withdrawal Permissions:** When creating your Bitaroo API key, do NOT enable withdrawal permissions
+- **Encryption:** API keys are encrypted using AES-256-GCM before server-side persistence. Legacy
+  browser ciphertext remains temporarily during the reviewed compatibility window; plaintext keys
+  must never be stored in the browser or logged.
+- **Tenant custody:** Server-only per-tenant credential resolution is implemented but remains
+  intentionally unwired until the staged cutover. The production key-write path is locked.
+- **Buy-only boundary:** The application only constructs buy orders and contains no withdrawal
+  client. This protects only the application path, not a key stolen and used elsewhere.
+- **Withdrawal-disabled requirement:** Do not onboard another user unless the signed-in Bitaroo UI
+  and written Bitaroo confirmation establish an order-capable key with withdrawals disabled.
+- **Operational runbooks:** See
+  [`docs/INCIDENT-RESPONSE-AND-KEY-REVOCATION.md`](./docs/INCIDENT-RESPONSE-AND-KEY-REVOCATION.md)
+  and [`docs/BITAROO-ACCESS-AND-TERMS-REVIEW.md`](./docs/BITAROO-ACCESS-AND-TERMS-REVIEW.md).
 
 ## Deployment
 
@@ -292,10 +320,17 @@ Failures that cannot heal on their own are not re-armed at all: undecryptable cr
 2. Push to GitHub
 3. Import project in Vercel
 4. Add environment variables in Vercel dashboard:
-   - `ENCRYPTION_KEY` - 64-character hex string (generate with `openssl rand -hex 32`)
+   - `ENCRYPTION_KEY` - 64-character hex string for a new install, or the reviewed
+     `ENCRYPTION_KEYS` + `ENCRYPTION_PRIMARY_KEY_ID` ring during rotation
    - `CRON_SECRET` - Secret for cron authentication (generate with `openssl rand -hex 32`)
    - `CONVEX_URL` - Your Convex HTTP actions URL (server-side, `https://your-project.convex.site`)
    - `NEXT_PUBLIC_CONVEX_URL` - Your Convex deployment URL (client-side, `https://your-project.convex.cloud`)
+   - `WORKOS_CLIENT_ID` and `WORKOS_API_KEY` - AuthKit server configuration
+   - `WORKOS_COOKIE_PASSWORD` - random session-cookie encryption password, at least 32 characters
+   - `WORKOS_COOKIE_SAMESITE=strict` - production session-cookie policy; AuthKit uses its separate
+     short-lived PKCE verifier cookie for the cross-site callback
+   - `NEXT_PUBLIC_WORKOS_REDIRECT_URI` - exact registered callback URL
+   - `WORKOS_ALLOWED_USER_IDS` - exactly one stable WorkOS user ID until tenant routing ships
 5. Deploy
 
 **Convex and the app deploy separately, and Convex must go first** whenever a change adds a table, index, function module, or schema field:
@@ -320,9 +355,14 @@ If the app is deployed first, the dashboard surfaces a 502 naming the strategies
 ```bash
 bunx convex env set --prod CRON_SECRET <same value as the Vercel CRON_SECRET>
 bunx convex env set --prod APP_URL https://your-app.vercel.app
+bunx convex env set --prod WORKOS_CLIENT_ID <same client ID as Vercel>
 ```
 
-`CRON_SECRET` authenticates the Convex HTTP actions, and `APP_URL` is the deployed app the Convex cron calls each hour. If either is missing the cron logs an error and executes nothing - it fails closed rather than placing orders. There is no Vercel cron to configure; scheduling lives in `convex/crons.ts` (see [Scheduling & Timezones](#scheduling--timezones)).
+`CRON_SECRET` authenticates the Convex HTTP actions, `APP_URL` is the deployed app the Convex cron
+calls each hour, and `WORKOS_CLIENT_ID` configures JWT verification for authenticated Convex
+functions. Missing `APP_URL` or `CRON_SECRET` makes execution fail closed; missing
+`WORKOS_CLIENT_ID` blocks deployment of the auth-enabled Convex configuration. There is no Vercel
+cron to configure; scheduling lives in `convex/crons.ts` (see [Scheduling & Timezones](#scheduling--timezones)).
 
 Use `/api/health` for uptime monitoring.
 
@@ -389,7 +429,11 @@ bun test tests/dca.test.ts
 
 ## Disclaimer
 
-This software is for educational purposes only. Cryptocurrency trading carries significant risk. Past performance of any strategy does not guarantee future results. Always do your own research and never invest more than you can afford to lose.
+This software can place real Bitcoin buy orders. Bitcoin is volatile; orders, outages and credential
+failures can cause financial loss or missed purchases. It does not provide investment, financial,
+tax or legal advice. This repository notice is not the counsel-approved Terms, Privacy Policy or
+credential consent required before another person is invited; see
+[`docs/TERMS-PRIVACY-AND-RISK-REQUIREMENTS.md`](./docs/TERMS-PRIVACY-AND-RISK-REQUIREMENTS.md).
 
 ## License
 

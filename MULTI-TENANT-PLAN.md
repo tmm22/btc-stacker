@@ -14,7 +14,9 @@ still held until 2 September. Additive authenticated read queries, inert trading
 additional manual-purchase lock, an unwired server-only tenant credential resolver and recent-auth
 gates, a pure invite-only access policy, and an additive credential-use audit ledger with an
 authenticated sanitized reader and write/exchange integration still unwired are implemented and
-tested on `codex/phase4-tenant-apis`, but are not deployed.
+tested on `codex/phase4-tenant-apis`, but are not deployed. A reviewed incident/key-revocation
+runbook, Bitaroo evidence record and counsel requirements register are also local-only; their
+five-scenario no-production tabletop passed, while the external Bitaroo/legal gates remain open.
 **Last updated:** 2026-08-09
 **Owner decision on scope:** build multi-tenant, ship **invite-only**, never open public signup.
 
@@ -103,7 +105,9 @@ Non-technical, cheap, and genuinely blocking. No architecture substitutes for th
 not expressly resolve third-party API-key custody. The public API documentation still describes one
 bearer key, documents an activated withdrawal endpoint, and publishes no key-scope or rate-limit
 contract. Those absences are not evidence that a key is withdrawal-disabled; the three gates above
-therefore remain open pending the signed-in UI and written Bitaroo confirmation.
+therefore remain open pending the signed-in UI and written Bitaroo confirmation. The evidence,
+signed-in checklist and exact support questions are maintained in
+[`docs/BITAROO-ACCESS-AND-TERMS-REVIEW.md`](./docs/BITAROO-ACCESS-AND-TERMS-REVIEW.md).
 
 ---
 
@@ -454,6 +458,19 @@ Convex routes before rolling Next back.
       wiring, add a bounded internal/manual purge path using `by_recorded_at`, with no new scheduler
       and no dependency from trading behavior. The main Phase 4 audit checkbox remains open until
       fetch instrumentation, retention enforcement and their own episode review are complete.
+- [x] A production incident-response and key-revocation runbook now separates active compromise
+      from routine rotation; preserves buy-only, at-most-once execution, the single scheduler,
+      tenant isolation and Phase 3's forward-fix boundary; and requires schedule snapshots,
+      read-only credential validation and independent recovery acceptance. A companion Bitaroo
+      evidence record documents current official facts, unresolved permission/scope/rate-limit
+      questions, a signed-in metadata-only checklist and the exact written questions for support.
+      A separate counsel requirements register covers AUSTRAC item 50A, Privacy/NDB, consumer law,
+      data handling, consent and mandatory risk disclosures without presenting itself as operative
+      legal text. The documents are locally safety-tested; the mandatory episode review and five-
+      scenario no-production tabletop passed with no remaining P0–P3 finding. The main Phase 4
+      incident/terms checkbox remains open until counsel approves user-facing documents and Bitaroo
+      resolves the external gates. Legacy replacement-key persistence/revocation is also blocked
+      until a separately reviewed value-free post-write verifier proves stored read-back/decryption.
 
 **Also worth doing:** publish the repo as a documented self-host / one-click deploy. That is the
 right answer for anyone outside the invite list — it moves key custody to them and drops them out of
@@ -514,6 +531,56 @@ Two costs not on the table:
 ---
 
 ## 11. Episode review log
+
+### 2026-08-09 — Incident, Bitaroo and legal-readiness foundation (local only)
+
+**Implementation:** added a production incident/key-revocation runbook, a current official-source
+Bitaroo access/terms evidence record and support questionnaire, and a qualified-counsel requirements
+register for AUSTRAC item 50A, Privacy/APP/NDB, Australian Consumer Law, financial-services scope,
+credential consent, retention, incidents and user disclosures. The README now reflects deployed
+authentication, locked write/manual paths, unsupported general credential onboarding, server-side
+encrypted custody, required WorkOS/Convex configuration and the limits of the application buy-only
+boundary. The WorkOS recovery runbook now separates dashboard-team access, AuthKit app sessions,
+API keys and sealed cookies; removes an undocumented app-user deactivate/reactivate lifecycle;
+accounts for the five-minute issued-JWT window; and requires explicit old-key retirement plus
+post-retirement authentication acceptance. No runtime or money-path file changed.
+
+**Mandatory independent review:** three delegated reviewers checked current official Bitaroo,
+WorkOS, Vercel, Convex, OAIC, AUSTRAC and ACCC guidance; the complete diff; tenant isolation; and all
+six financial Safety Invariants. Findings fixed before approval included an unsafe active
+`CRON_SECRET` response, Instant Rollback to historically unsafe code/environments, incomplete
+rollback invariant checks, a schedule read attempted while Convex was paused, incorrect attempt-
+finalization field names, conflating sanitized config reads with all-field schedule evidence, a
+legacy Bitaroo installer falsely treated as read-back proof, replacement activation before proof,
+an undocumented WorkOS user lifecycle, dashboard/app session conflation, issued-JWT and cookie
+semantics, incomplete WorkOS old-key retirement, stale README custody/auth/setup claims, and a
+tenant-isolation containment path that did not stop imminent scheduled execution. Final reviewers
+reported no remaining P0–P3 finding.
+
+**No-production tabletop:** five hypothetical scenarios used placeholder timestamps/receipts only:
+(A) Bitaroo key theft with an ambiguous order, (B) exposed `CRON_SECRET` before `:17`, (C) lost owner
+MFA with a potentially stolen AuthKit session, (D) exposed WorkOS API key, and (E) suspected
+executor tenant-isolation regression immediately before a scheduled tick. Each preserved no-retry,
+claim/schedule evidence, one scheduler, buy-only and secret hygiene. Scenarios B/E paused Convex,
+used reviewed forward deployment, resumed outside `:17`, separated authenticated config
+connectivity from exact-user all-field `scheduledJobs:list`, and re-paused on any discrepancy.
+Scenario A contained access but correctly left recovery blocked until the value-free persisted-
+ciphertext verifier exists. Scenarios C/D honored the JWT-expiry window and separated app sessions,
+dashboard sessions, API keys and cookies. All five reruns passed with no P0–P3 finding. No real
+vendor, production, session, factor, deployment, secret, credential, schedule, cron, claim or order
+action occurred.
+
+**Verification:** focused incident/lockdown/order suites passed **26 tests / 138 assertions**. The
+full verification result is recorded after the final diff below. Root and Convex TypeScript, ESLint,
+the 23-route production build and `git diff --check` pass. No sell/withdraw capability, second
+scheduler, ambiguous order retry, falsy money fallback, fee-blind balance check or secret logging
+was added.
+
+**Release decision:** approved as reviewed local operational/legal groundwork only. The feature
+branch remains undeployed. Do not revoke the old Bitaroo key based on the current legacy installer;
+do not invite a second person; and do not close the main Phase 4 incident/terms gate until the
+post-write verifier, written Bitaroo permission/scope/rate-limit answers and counsel-approved
+user-facing Terms, Privacy Policy and consent flow are complete.
 
 ### 2026-08-09 — Credential-use audit foundation (local, write/exchange-unwired)
 
