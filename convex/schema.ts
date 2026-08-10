@@ -1,6 +1,11 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
-import { strategyConfigValidator } from "./validators";
+import {
+  credentialUseContextValidator,
+  credentialUseOperationValidator,
+  credentialUseSourceValidator,
+  strategyConfigValidator,
+} from "./validators";
 
 export default defineSchema({
   users: defineTable({
@@ -24,6 +29,20 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   }).index("by_user", ["userId"]),
+
+  credentialUseAuditEvents: defineTable({
+    userId: v.id("users"),
+    credentialSource: credentialUseSourceValidator,
+    exchangeCredentialId: v.optional(v.id("exchangeCredentials")),
+    useId: v.string(),
+    operation: credentialUseOperationValidator,
+    context: credentialUseContextValidator,
+    occurredAt: v.number(),
+    recordedAt: v.number(),
+  })
+    .index("by_use_id", ["useId"])
+    .index("by_user_and_occurred_at", ["userId", "occurredAt"])
+    .index("by_recorded_at", ["recordedAt"]),
 
   strategies: defineTable({
     userId: v.id("users"),

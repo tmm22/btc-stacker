@@ -8,6 +8,7 @@ import {
 import { GET as getMarket } from "@/app/api/bitaroo/market/route";
 import { POST as syncStrategies } from "@/app/api/strategies/sync/route";
 import { POST as executeStrategy } from "@/app/api/strategies/execute/route";
+import { POST as recordPurchase } from "@/app/api/purchases/route";
 
 describe("Phase 0 security lockdown", () => {
   const originalFetch = global.fetch;
@@ -45,13 +46,16 @@ describe("Phase 0 security lockdown", () => {
   });
 
   test("strategy writes and manual execution are disabled", async () => {
-    const [syncResponse, executeResponse] = await Promise.all([
+    const [syncResponse, executeResponse, purchaseResponse] = await Promise.all([
       syncStrategies(),
       executeStrategy(),
+      recordPurchase(),
     ]);
 
     expect(syncResponse.status).toBe(405);
     expect(executeResponse.status).toBe(405);
+    expect(purchaseResponse.status).toBe(405);
+    expect(purchaseResponse.headers.get("Allow")).toBe("GET");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

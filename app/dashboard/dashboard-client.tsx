@@ -66,13 +66,10 @@ export default function DashboardPage() {
   const [purchases, setPurchases] = useState<Purchase[]>([]);
 
   useEffect(() => {
-    fetchData();
-  }, []);
-
-  const fetchData = async () => {
-    setIsLoading(true);
-    const failures: string[] = [];
-    let purchaseNotice: string | null = null;
+    const fetchData = async () => {
+      setIsLoading(true);
+      const failures: string[] = [];
+      let purchaseNotice: string | null = null;
 
     try {
       const marketRes = await authFetch("/api/bitaroo/market");
@@ -127,89 +124,15 @@ export default function DashboardPage() {
       failures.push("purchase history");
     }
 
-    setError(failures.length > 0 ? `Failed to load ${failures.join(", ")}` : null);
-    setNotice(purchaseNotice);
-    setIsLoading(false);
-  };
+      setError(
+        failures.length > 0 ? `Failed to load ${failures.join(", ")}` : null
+      );
+      setNotice(purchaseNotice);
+      setIsLoading(false);
+    };
 
-  const handleQuickBuy = async (amountAUD: number) => {
-    const encryptedKey = localStorage.getItem("encryptedApiKey");
-    if (!encryptedKey) {
-      setError("Please configure your API key in Settings first");
-      return;
-    }
-
-    try {
-      const res = await authFetch("/api/bitaroo/orders", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ amountAUD }),
-      });
-
-      if (!res || !res.ok) {
-        throw new Error("Order failed");
-      }
-
-      const result = await res.json();
-
-      const price = typeof result.price === "number" ? result.price : marketData?.price || 0;
-      const btcReceived =
-        typeof result.btcReceived === "number"
-          ? result.btcReceived
-          : amountAUD / (marketData?.price || 1);
-      const status: Purchase["status"] = result.status ?? "pending";
-      const spentAUD =
-        typeof result.price === "number" && typeof result.btcReceived === "number"
-          ? result.price * result.btcReceived
-          : amountAUD;
-
-      const newPurchase: Purchase = {
-        id: result.orderId.toString(),
-        strategyType: "manual",
-        amountAUD: spentAUD,
-        price,
-        btcReceived,
-        status,
-        createdAt: Date.now(),
-      };
-
-      setPurchases((prev) => [newPurchase, ...prev]);
-
-      let recordFailed = false;
-
-      try {
-        const recordRes = await authFetch("/api/purchases", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            strategyType: "manual",
-            amountAUD: spentAUD,
-            price,
-            btcReceived,
-            orderId: result.orderId.toString(),
-            status,
-          }),
-        });
-
-        if (recordRes && !recordRes.ok) {
-          console.error("Failed to record purchase:", recordRes.status);
-          recordFailed = true;
-        }
-      } catch (err) {
-        console.error("Failed to record purchase:", err);
-        recordFailed = true;
-      }
-
-      await fetchData();
-
-      if (recordFailed) {
-        setError("Order placed, but saving it to purchase history failed");
-      }
-    } catch (err) {
-      console.error("Buy failed:", err);
-      setError("Failed to place order");
-    }
-  };
+    void fetchData();
+  }, []);
 
   if (isLoading) {
     return (
@@ -253,11 +176,7 @@ export default function DashboardPage() {
         </div>
         <div className="space-y-6">
           {marketData && (
-            <QuickBuy
-              currentPrice={marketData.price}
-              availableAUD={balances?.aud.available || 0}
-              onBuy={handleQuickBuy}
-            />
+            <QuickBuy />
           )}
 
           <Card>

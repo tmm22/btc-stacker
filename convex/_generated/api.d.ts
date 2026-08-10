@@ -10,6 +10,7 @@
 
 import type * as admin from "../admin.js";
 import type * as athState from "../athState.js";
+import type * as credentialUseAudit from "../credentialUseAudit.js";
 import type * as cronHealth from "../cronHealth.js";
 import type * as cronHealthState from "../cronHealthState.js";
 import type * as cronTrigger from "../cronTrigger.js";
@@ -21,6 +22,8 @@ import type * as marketSnapshots from "../marketSnapshots.js";
 import type * as purchases from "../purchases.js";
 import type * as scheduledJobs from "../scheduledJobs.js";
 import type * as strategies from "../strategies.js";
+import type * as tenantAuth from "../tenantAuth.js";
+import type * as tenantQueries from "../tenantQueries.js";
 import type * as users from "../users.js";
 import type * as validators from "../validators.js";
 
@@ -33,6 +36,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   admin: typeof admin;
   athState: typeof athState;
+  credentialUseAudit: typeof credentialUseAudit;
   cronHealth: typeof cronHealth;
   cronHealthState: typeof cronHealthState;
   cronTrigger: typeof cronTrigger;
@@ -44,6 +48,8 @@ declare const fullApi: ApiFromModules<{
   purchases: typeof purchases;
   scheduledJobs: typeof scheduledJobs;
   strategies: typeof strategies;
+  tenantAuth: typeof tenantAuth;
+  tenantQueries: typeof tenantQueries;
   users: typeof users;
   validators: typeof validators;
 }>;

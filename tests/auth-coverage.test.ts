@@ -86,6 +86,7 @@ describe("authentication coverage invariants", () => {
       "/api/cronfoo",
       "/api/healthcheck",
       "/api/settings",
+      "/reauthenticate",
       "/dashboard",
     ];
     const script = [
@@ -100,6 +101,7 @@ describe("authentication coverage invariants", () => {
     expect(JSON.parse(probe.stdout.toString())).toEqual([
       false,
       false,
+      true,
       true,
       true,
       true,

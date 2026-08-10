@@ -5,6 +5,38 @@ import nextTs from "eslint-config-next/typescript";
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
+  {
+    files: ["convex/**/*.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["**/_generated/server", "**/_generated/server.js"],
+              importNames: ["query", "mutation", "action"],
+              message:
+                "Use the authenticated tenant builders; raw public Convex functions are forbidden.",
+            },
+            {
+              // _generated/server re-exports these verbatim, so importing them directly
+              // produces an identical PUBLIC function while sidestepping the rule above.
+              group: ["convex/server"],
+              importNames: ["queryGeneric", "mutationGeneric", "actionGeneric"],
+              message:
+                "Use the authenticated tenant builders; raw public Convex functions are forbidden.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["convex/tenantAuth.ts"],
+    rules: {
+      "no-restricted-imports": "off",
+    },
+  },
   // Override default ignores of eslint-config-next.
   globalIgnores([
     // Default ignores of eslint-config-next:

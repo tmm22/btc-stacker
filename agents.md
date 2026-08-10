@@ -11,12 +11,24 @@ been reintroduced by well-meaning refactors.
 
 **Runtime:** Bun (not Node.js/npm).
 
-> **⚠ The app currently has NO authentication and an open vulnerability.** `POST /api/settings` is
-> unauthenticated and every Convex route resolves the user as `users.getFirst()`, so a stranger can
-> overwrite the owner's exchange credentials and rewrite their schedule. See
-> [`MULTI-TENANT-PLAN.md`](./MULTI-TENANT-PLAN.md) for the full analysis and the phased fix — read it
-> before touching auth, credentials, or anything user-scoped, and do not re-litigate the decisions
-> recorded there without new information.
+> **Auth status (verified 2026-08-10).** The app is behind **WorkOS AuthKit** and fails closed:
+> dashboard pages 307 to the IdP, human API routes 401, and `POST /api/settings`,
+> `/api/strategies/sync`, `/api/strategies/execute` and `/api/bitaroo/orders` are 405-locked pending
+> Phase 2. `/api/cron` stays bearer-authenticated with `CRON_SECRET` and is deliberately **excluded**
+> from the AuthKit proxy matcher, so a cookie misconfiguration can never block the scheduler.
+> `/api/health` is intentionally open.
+>
+> Access is an **invite allowlist keyed on the stable WorkOS user id**, never on email. It fails
+> closed on unset, empty, malformed or multi-id configuration.
+>
+> It is still effectively **single-tenant**: one production user exists, `users.getFirst()` survives
+> on the legacy credential path, and Phase 3 adoption has not run. Public Convex functions exist now
+> (in `convex/tenantQueries.ts`) — they are built with the authenticated builders in
+> `convex/tenantAuth.ts`, take no client-supplied user id, and resolve the tenant from
+> `ctx.auth.getUserIdentity()`.
+>
+> See [`MULTI-TENANT-PLAN.md`](./MULTI-TENANT-PLAN.md) before touching auth, credentials or anything
+> user-scoped, and do not re-litigate the decisions recorded there without new information.
 
 ---
 
@@ -100,6 +112,10 @@ before returning them (`sanitizeErrorMessage` in `lib/bitaroo.ts`).
 - The browser holds an **encrypted** full API key in `localStorage` under `encryptedApiKey` and
   sends it as the `X-Encrypted-Api-Key` header. Routes decrypt via `decryptApiKeyHeader()` and
   echo key rotations back in `X-Encrypted-Api-Key-Rotated`, which the client must write back.
+  **This is legacy and slated for deletion in Phase 2** — it is a bearer capability with no binding
+  to an account, so anyone holding the ciphertext can use it. It is no longer reachable anonymously
+  (every route now requires a session first), but do not build anything new on it. The replacement
+  is `lib/server-credentials.ts`, which resolves credentials server-side from the session identity.
 
 ### API routes (`app/api/`)
 | Route | Purpose |
@@ -132,7 +148,12 @@ before returning them (`sanitizeErrorMessage` in `lib/bitaroo.ts`).
 - HTTP actions are served on the **`.convex.site`** domain, not `.convex.cloud` (which serves the
   client SDK). Use `getConvexHttpActionsUrl()`; it rewrites `.cloud` → `.site` as a fallback.
 - Every HTTP action is authenticated with `Authorization: Bearer $CRON_SECRET`.
-- All query/mutation functions are `internal*` - there are no public Convex functions.
+- Public Convex functions exist, but ONLY via the authenticated builders in `convex/tenantAuth.ts`
+  (see `convex/tenantQueries.ts`). They resolve the tenant from `ctx.auth.getUserIdentity()`, take no
+  client-supplied user id, and fail closed on missing identity or an unprovisioned tenant. Everything
+  else is `internal*` / `httpAction`. **Never** build a public function with the raw `query` /
+  `mutation` / `action` builders — including their `queryGeneric` aliases from `convex/server` or a
+  `./_generated/server.js` import path, which an ESLint rule alone does not catch.
 - `convex/_generated` **is committed**, so a fresh clone and CI type-check without a Convex login.
   Run `bunx convex codegen` after adding a module, table, or schema field, and commit the result.
 - `convex/` is excluded from the root `tsconfig.json`; type-check it separately with
@@ -232,8 +253,9 @@ Tests live in `tests/`: `dca`, `value-averaging`, `moving-average`, `rsi`, `draw
 `order-safety.test.ts` guards Safety Invariants 1 and 4 - if it fails, do not "fix" the test.
 
 Mock `global.fetch` with `mock()` from `bun:test` and restore it in a `finally`. Convex handlers
-and React components are not unit-testable here (no Convex test harness, no React testing library);
-do not add a test dependency without asking.
+and React components: Convex functions ARE testable via `convex-test` (a dev dependency — see
+`tests/tenant-queries-convex.test.ts`), but there is still no React testing library, so component
+behaviour is not directly testable. Do not add a test dependency without asking.
 
 ### Manual testing
 The app talks to the **real** exchange. `dryRun: true` on `/api/strategies/execute` evaluates a

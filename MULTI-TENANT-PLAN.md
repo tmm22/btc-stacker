@@ -5,11 +5,19 @@ to Convex production and `btc-stacker.vercel.app` after independent review. Anon
 human APIs now fail closed; the write/manual-trade controls remain 405-locked. All six scheduled
 jobs matched the baseline before Convex, after Convex and after Next deployment. The exact owner
 remains inactive pending dashboard-team MFA and first sign-in.
-WorkOS production is active and fully configured; all Vercel/Convex auth variables and the exact
-owner allowlist are installed. Bitaroo replacement-key persistence/revocation, encryption-key
-rotation and authenticated acceptance checks remain. Phase 3 adoption is still held until
-2 September.
-**Last updated:** 2026-08-08
+WorkOS production AuthKit is active and configured; all Vercel/Convex auth variables and the exact
+owner allowlist are installed, and unused WorkOS MCP access is disabled. Dashboard-team MFA and
+recovery-procedure confirmation remain open. The encryption key ring is rotated and verified,
+with the legacy decrypt key deliberately retained through the credential cycle and adoption.
+Bitaroo replacement-key persistence and old-key revocation are not yet proven. Phase 3 adoption is
+still held until 2 September. Additive authenticated read queries, inert trading-policy guards, an
+additional manual-purchase lock, an unwired server-only tenant credential resolver and recent-auth
+gates, a pure invite-only access policy, and an additive credential-use audit ledger with an
+authenticated sanitized reader and write/exchange integration still unwired are implemented and
+tested on `codex/phase4-tenant-apis`, but are not deployed. A reviewed incident/key-revocation
+runbook, Bitaroo evidence record and counsel requirements register are also local-only; their
+five-scenario no-production tabletop passed, while the external Bitaroo/legal gates remain open.
+**Last updated:** 2026-08-09
 **Owner decision on scope:** build multi-tenant, ship **invite-only**, never open public signup.
 
 > **How to use this file.** Each phase is independently shippable and leaves the app in a safe state.
@@ -93,6 +101,14 @@ Non-technical, cheap, and genuinely blocking. No architecture substitutes for th
       unclear whether the bucket is per-IP or per-key. Vercel and Convex egress from shared IP
       ranges. Each job costs 6–7 requests. This one email de-risks more than most of the code below.
 
+**2026-08-09 official-source recheck:** Bitaroo's published Terms cover its website and APIs but do
+not expressly resolve third-party API-key custody. The public API documentation still describes one
+bearer key, documents an activated withdrawal endpoint, and publishes no key-scope or rate-limit
+contract. Those absences are not evidence that a key is withdrawal-disabled; the three gates above
+therefore remain open pending the signed-in UI and written Bitaroo confirmation. The evidence,
+signed-in checklist and exact support questions are maintained in
+[`docs/BITAROO-ACCESS-AND-TERMS-REVIEW.md`](./docs/BITAROO-ACCESS-AND-TERMS-REVIEW.md).
+
 ---
 
 ## 3. Decisions locked in
@@ -168,13 +184,24 @@ whether it was used.
       Completed together on 2026-08-08, recorded in macOS Keychain, and verified by equality checks
       without printing the value. The reviewed hotfix was redeployed so its runtime picked up the
       new value; all five 405 probes, health 200 and unauthenticated cron 401 were rechecked.
-- [ ] Rotate `ENCRYPTION_KEY` via the key ring the code already supports:
-      `ENCRYPTION_KEYS={"k1":"<old>","k2":"<new>"}` + `ENCRYPTION_PRIMARY_KEY_ID=k2`.
-      `rotateCiphertextIfNeeded()` re-encrypts on the next cron read. Drop `k1` only after a
-      successful cycle. **Record both values in a password manager first.**
-- [ ] Accept that existing browser ciphertext becomes unusable when the old Bitaroo key and `k1`
-      are retired. Do not print or export a replacement browser bearer; keep user-facing exchange
-      reads unavailable until server-side credentials ship.
+- [x] Stage `ENCRYPTION_KEYS={"legacy":"<old>","k2":"<new>"}` and
+      `ENCRYPTION_PRIMARY_KEY_ID=k2` in Vercel Production. On 2026-08-09, the existing local and
+      Vercel keys were equality-checked without disclosure, both values were recorded separately in
+      macOS Keychain through the native Security API, and the two production-only ring variables
+      were added as sensitive values. Offline validation proved the protected production-backup
+      credentials decrypt under the exact embedded `legacy` ID and rotate to `k2`, without printing
+      ciphertext or plaintext. The exact existing production release was then redeployed with the
+      corrected ring; the feature branch remains undeployed.
+- [x] Activate the staged ring only with a reviewed deployment. On 2026-08-09 the exact existing
+      production deployment was rebuilt and re-aliased with the corrected ring; no feature-branch
+      or Convex code was deployed. Anonymous acceptance and the six-row read-only schedule diff
+      passed. `rotateCiphertextIfNeeded()` will re-encrypt on the next credential read.
+- [ ] Keep the `legacy` alias and `k2` through the September cycle and adoption. Drop `legacy` only
+      after persisted `k2` ciphertext has been independently verified in a successful cycle; do not
+      roll back to an environment snapshot that lacks the ring after rotation occurs.
+- [ ] Accept that existing browser ciphertext becomes unusable when the old Bitaroo key and
+      `legacy` are retired. Do not print or export a replacement browser bearer; keep user-facing
+      exchange reads unavailable until server-side credentials ship.
 - [ ] Diff `strategies` and `scheduledJobs` against what you believe you configured — those rows were
       anonymously writable.
 
@@ -243,14 +270,17 @@ Safe to run before 1 September; does not touch the cron path.
       checks and JSON/405 semantics.
 - [ ] Application MFA is required; finish MFA enrollment on **your own WorkOS dashboard team
       account** — it is now a master key. SSO and passkeys are disabled.
+- [x] Document the no-weaken recovery and first-login acceptance procedure in
+      [`docs/WORKOS-AUTH-RECOVERY.md`](./docs/WORKOS-AUTH-RECOVERY.md).
 - [x] Provision the owner, record the stable WorkOS user ID, set the application-side exact-ID
       allowlist, then disable Sign Up in the WorkOS environment **before** production login is live.
       Application-wide invitations are not email-bound, so invitations are not the allowlist. The
       sole owner remains inactive until the reviewed deployment is live.
 - [x] Add billing information required to activate the WorkOS production environment even while
       usage remains inside the free tier.
-- [ ] Confirm the undocumented MFA recovery procedure with WorkOS and write it down before storing
-      anyone else's credential.
+- [ ] Confirm the undocumented MFA recovery procedure with WorkOS and update the
+      [recovery runbook](./docs/WORKOS-AUTH-RECOVERY.md) before storing anyone else's credential.
+      Keep this vendor-confirmation gate open until then.
 - [x] Deployed: add a transport/executor heartbeat row written by `cronTrigger`, including
       failed-job and budget-exhaustion state. Older overlapping invocations cannot overwrite a newer
       heartbeat. This replaces reliance on transient `console.error` output.
@@ -341,7 +371,8 @@ existing row **fails the push**).
 
 ## 8. Phase 4+ — Tenant APIs, browser-bearer removal, then invites
 
-- [ ] Delete `getFirst` and all five call sites in `convex/http.ts` (lines ~284, 340, 435, 500, 561).
+- [ ] Delete `getFirst` and its four current call sites in `convex/http.ts`: strategy sync/config
+      and purchase list/record. Re-run the inventory immediately before deletion.
 - [ ] Move user-facing reads/writes to **public `ctx.auth`-guarded Convex functions**, called from
       route handlers via a fresh per-request `ConvexHttpClient` authenticated with the access token.
       Never share this stateful client between requests. Delete `/strategies/config`,
@@ -350,6 +381,10 @@ existing row **fails the push**).
       separately verifies ownership of any supplied document ID. Authenticated is not authorized.
 - [ ] Remove all browser ciphertext/header/localStorage behavior and only now re-enable authenticated
       credential saving, server-side exchange reads, strategy writes, dry-run and quick-buy.
+- [ ] Current cleanup inventory: six request-header reads, six rotated-header writes, and 17
+      `encryptedApiKey` localStorage operations. Also remove `strategyConfigs` and
+      `strategiesSyncedAt` once Convex is authoritative. Do not remove the generic legacy
+      `decrypt()` fallback until the legacy row and scheduled credential format are retired.
 - [ ] Add an ESLint `no-restricted-imports` rule banning raw `query`/`mutation` imports so new public
       functions fail closed rather than shipping unguarded.
 - [ ] Server-side abuse limits: min/max amount, max strategies per user, max frequency, and cap
@@ -358,6 +393,84 @@ existing row **fails the push**).
 - [ ] Per-user audit log of every credential use.
 - [ ] Documented incident-response and key-revocation plan, plus terms/disclaimer.
 - [ ] Only then: invite person #2, after §2 gates are all ticked.
+
+### 8.1 Rolling compatibility sequence
+
+Phase 4 is at least three deployments, not a single cutover:
+
+1. Deploy additive authenticated, explicit-tenant Convex functions while retaining legacy HTTP
+   functions and the executor's legacy credential fallback.
+2. After Phase 3 adoption, deploy Next routes that use a fresh per-request access token and
+   server-side tenant credentials. Keep old callers compatible through the overlap/rollback window;
+   credential and money/configuration writes remain locked.
+3. After read-only acceptance and the rollback window, remove browser state, the four legacy human
+   Convex HTTP routes and `getFirst`. Retire legacy executor/crypto compatibility only after a
+   separately verified credential cycle.
+
+Rollback before step 3 is Next first. After the old Convex routes are removed, restore compatible
+Convex routes before rolling Next back.
+
+### 8.2 Pre-September local tranche (not deployed)
+
+- [x] Public read-only tenant queries structurally require WorkOS authentication and resolve the
+      exact token subject through `users.by_workos_user_id.unique()`. Tests cover unauthenticated,
+      unknown, duplicate and cross-tenant cases; no ciphertext is returned.
+- [x] An internal sanitized identity inspection query reports only IDs, flags and counts for the
+      authenticated acceptance procedure.
+- [x] Pure, unwired policy code tests amount bounds, final computed-order caps, 1–2% slippage,
+      allowlisted frequencies/server-derived cron expressions, strategy limits and preservation of
+      unchanged or overdue schedules.
+- [x] `POST /api/purchases` and Quick Buy are locally disabled so browser-bearer removal cannot
+      expose an unscoped manual-history write or a misleading money control. Do not deploy this
+      feature branch until the mandatory episode review below is recorded.
+- [x] A fresh server-only `ConvexHttpClient` is created for each WorkOS access token; it is never
+      shared between requests. A public authenticated credential locator returns only the exact
+      tenant/credential IDs and verification flag, never ciphertext. The separate server-only
+      resolver reads ciphertext through the existing `CRON_SECRET` channel, requires paired root
+      HTTPS Convex deployment hosts, verifies both returned IDs, requires verified v2 fields and
+      decrypts with locator-derived AAD. It is intentionally unwired from every route and from the
+      executor until the Phase 3/§8.1 sequence permits it.
+- [x] Server-only recent-authentication gates use AuthKit's signed `auth_time` with an inclusive
+      five-minute window, return a no-store RFC 9470 `401` before any future sensitive action, and
+      never carry/replay the original request. A separate authenticated GET accepts only three exact
+      dashboard destinations and uses `maxAge: 0` to force active authentication. Generic tenant
+      and stable exact-owner variants are separate so later multi-tenant authorization cannot
+      weaken invitation administration. The gates remain unwired from credential, strategy and
+      money routes until the post-adoption cutover.
+- [x] A pure, runtime-unwired invite-access policy models only application-wide WorkOS invitations,
+      requires exact owner approval backed by server-derived recent-auth evidence, binds acceptance
+      to WorkOS `accepted_user_id` and the authenticated profile, and can provision only a new or
+      provably empty tenant with `tradingEnabled: false`. Accepted, revoked and expired grants are
+      terminal; delayed terminal observations reconcile from authoritative vendor timestamps, and
+      expiry requires a matching vendor `expired` snapshot. Runtime, operational-script and root
+      entry-point scans preserve the unwired boundary. Before adoption, vendor and authentication
+      evidence must be fetched server-side, then all database uniqueness/empty-state checks,
+      provisioning and the grant transition must run in one Convex OCC mutation with concurrent
+      replay tests; the pure contract is not an atomicity substitute.
+- [x] An additive credential-use audit table has an internal-only, bounded, OCC/idempotent batch
+      writer and an authenticated, exact-tenant, bounded paginated reader that exposes only fixed
+      source/operation/context metadata and timestamps. The writer and all Bitaroo/credential/
+      execution integration remain unwired. The future observer must create a fresh `useId` for
+      each low-level Authorization-bearing fetch dispatch attempt, including each read retry, while
+      delivery retries reuse that event. This is best-effort operational evidence, not proof that
+      Bitaroo received the request, and audit delivery must never control order retry, claim,
+      reporting, rearm or execution outcome. Retention is **90 days from `recordedAt`**; before
+      wiring, add a bounded internal/manual purge path using `by_recorded_at`, with no new scheduler
+      and no dependency from trading behavior. The main Phase 4 audit checkbox remains open until
+      fetch instrumentation, retention enforcement and their own episode review are complete.
+- [x] A production incident-response and key-revocation runbook now separates active compromise
+      from routine rotation; preserves buy-only, at-most-once execution, the single scheduler,
+      tenant isolation and Phase 3's forward-fix boundary; and requires schedule snapshots,
+      read-only credential validation and independent recovery acceptance. A companion Bitaroo
+      evidence record documents current official facts, unresolved permission/scope/rate-limit
+      questions, a signed-in metadata-only checklist and the exact written questions for support.
+      A separate counsel requirements register covers AUSTRAC item 50A, Privacy/NDB, consumer law,
+      data handling, consent and mandatory risk disclosures without presenting itself as operative
+      legal text. The documents are locally safety-tested; the mandatory episode review and five-
+      scenario no-production tabletop passed with no remaining P0–P3 finding. The main Phase 4
+      incident/terms checkbox remains open until counsel approves user-facing documents and Bitaroo
+      resolves the external gates. Legacy replacement-key persistence/revocation is also blocked
+      until a separately reviewed value-free post-write verifier proves stored read-back/decryption.
 
 **Also worth doing:** publish the repo as a documented self-host / one-click deploy. That is the
 right answer for anyone outside the invite list — it moves key custody to them and drops them out of
@@ -418,6 +531,245 @@ Two costs not on the table:
 ---
 
 ## 11. Episode review log
+
+### 2026-08-09 — Incident, Bitaroo and legal-readiness foundation (local only)
+
+**Implementation:** added a production incident/key-revocation runbook, a current official-source
+Bitaroo access/terms evidence record and support questionnaire, and a qualified-counsel requirements
+register for AUSTRAC item 50A, Privacy/APP/NDB, Australian Consumer Law, financial-services scope,
+credential consent, retention, incidents and user disclosures. The README now reflects deployed
+authentication, locked write/manual paths, unsupported general credential onboarding, server-side
+encrypted custody, required WorkOS/Convex configuration and the limits of the application buy-only
+boundary. The WorkOS recovery runbook now separates dashboard-team access, AuthKit app sessions,
+API keys and sealed cookies; removes an undocumented app-user deactivate/reactivate lifecycle;
+accounts for the five-minute issued-JWT window; and requires explicit old-key retirement plus
+post-retirement authentication acceptance. No runtime or money-path file changed.
+
+**Mandatory independent review:** three delegated reviewers checked current official Bitaroo,
+WorkOS, Vercel, Convex, OAIC, AUSTRAC and ACCC guidance; the complete diff; tenant isolation; and all
+six financial Safety Invariants. Findings fixed before approval included an unsafe active
+`CRON_SECRET` response, Instant Rollback to historically unsafe code/environments, incomplete
+rollback invariant checks, a schedule read attempted while Convex was paused, incorrect attempt-
+finalization field names, conflating sanitized config reads with all-field schedule evidence, a
+legacy Bitaroo installer falsely treated as read-back proof, replacement activation before proof,
+an undocumented WorkOS user lifecycle, dashboard/app session conflation, issued-JWT and cookie
+semantics, incomplete WorkOS old-key retirement, stale README custody/auth/setup claims, and a
+tenant-isolation containment path that did not stop imminent scheduled execution. Final reviewers
+reported no remaining P0–P3 finding.
+
+**No-production tabletop:** five hypothetical scenarios used placeholder timestamps/receipts only:
+(A) Bitaroo key theft with an ambiguous order, (B) exposed `CRON_SECRET` before `:17`, (C) lost owner
+MFA with a potentially stolen AuthKit session, (D) exposed WorkOS API key, and (E) suspected
+executor tenant-isolation regression immediately before a scheduled tick. Each preserved no-retry,
+claim/schedule evidence, one scheduler, buy-only and secret hygiene. Scenarios B/E paused Convex,
+used reviewed forward deployment, resumed outside `:17`, separated authenticated config
+connectivity from exact-user all-field `scheduledJobs:list`, and re-paused on any discrepancy.
+Scenario A contained access but correctly left recovery blocked until the value-free persisted-
+ciphertext verifier exists. Scenarios C/D honored the JWT-expiry window and separated app sessions,
+dashboard sessions, API keys and cookies. All five reruns passed with no P0–P3 finding. No real
+vendor, production, session, factor, deployment, secret, credential, schedule, cron, claim or order
+action occurred.
+
+**Verification:** focused incident/lockdown/order suites passed **26 tests / 138 assertions**. The
+full verification result is recorded after the final diff below. Root and Convex TypeScript, ESLint,
+the 23-route production build and `git diff --check` pass. No sell/withdraw capability, second
+scheduler, ambiguous order retry, falsy money fallback, fee-blind balance check or secret logging
+was added.
+
+**Release decision:** approved as reviewed local operational/legal groundwork only. The feature
+branch remains undeployed. Do not revoke the old Bitaroo key based on the current legacy installer;
+do not invite a second person; and do not close the main Phase 4 incident/terms gate until the
+post-write verifier, written Bitaroo permission/scope/rate-limit answers and counsel-approved
+user-facing Terms, Privacy Policy and consent flow are complete.
+
+### 2026-08-09 — Credential-use audit foundation (local, write/exchange-unwired)
+
+**Implementation:** added an append-only `credentialUseAuditEvents` table with global delivery-key,
+tenant/time and retention indexes; closed source, operation and context enums; an internal-only
+batch mutation; and a public authenticated sanitized reader. A use is designed as one low-level
+Bitaroo fetch dispatch attempt carrying Authorization, so a read retry receives a new UUID while
+redelivery of the same audit event reuses it. The mutation validates batch/UUID/timestamp bounds,
+the exact operation/context matrix, exact legacy-versus-tenant credential ownership, source
+chronology and impossible/malformed persisted timestamps. Indexed read-before-insert makes exact
+redelivery idempotent under Convex OCC; conflicting reuse aborts the transaction. Public pagination
+derives the WorkOS tenant, caps rows/bytes and omits user, credential and delivery IDs plus all
+credential, request, response, money, order, error and network metadata. Only this sanitized reader
+is generated publicly; no exchange, credential, route, UI, cron, executor or script calls the
+writer. A 90-day retention decision is recorded in §8.2, but purge implementation is a mandatory
+pre-wiring gate.
+
+**Mandatory independent review:** three delegated reviewers checked current Convex 1.43 pagination,
+authentication and OCC behavior, the complete schema/generated/public/internal surface, privacy and
+tenant isolation, malformed persisted state, cursor reuse, audit meaning and every financial Safety
+Invariant. Findings fixed before approval included a cursor test that swallowed its own assertion;
+the missing current order-cancellation taxonomy; unconstrained operation/context pairings;
+backdating before a credential source existed; non-finite/zero persisted creation timestamps;
+validator-level buy-only guard coverage; and wording that incorrectly called the authenticated
+reader runtime-unwired. Final reviewers reported no remaining P0–P3 findings.
+
+**Verification:** focused audit suites passed **15 tests / 239 assertions**; `bun test` passed
+**352 tests / 0 failures / 1,448 assertions**; root TypeScript passed serially after the production
+build, Convex TypeScript and ESLint passed, `bun run build` passed all 23 routes, Convex codegen
+passed against development, and `git diff --check` passed. Development bindings/functions were
+refreshed; production Convex, Vercel, Bitaroo, credentials, schedules, claims and orders were not
+touched. No sell/withdraw workflow, scheduler, ambiguous order retry, claim/report/rearm change,
+money fallback, fee-blind balance check or secret logging was added.
+
+**Release decision:** approved only as an additive local foundation. The feature branch remains
+undeployed and audit writes remain uncalled. Before runtime wiring, define the no-await observer at
+the low-level authorized fetch boundary, bounded non-controlling delivery and 90-day purge path,
+then independently review fault injection proving audit failure cannot resend or reinterpret an
+order or alter claim/report/rearm behavior.
+
+### 2026-08-09 — Invite-only access policy (local, runtime-unwired)
+
+**Implementation:** added a pure invite-access state machine for future owner approval, acceptance,
+revocation and expiry. Approval requires the exact configured owner and the WorkOS-derived
+authentication timestamp within an inclusive five-minute window. Only application-wide
+invitations (`organizationId` and `roleSlug` both null) are accepted; this scope is persisted and
+revalidated with the full finite timestamp proof on every transition. Acceptance binds WorkOS's
+authoritative `accepted_user_id` to the current authenticated subject, uses the authenticated
+profile email only as metadata, and emits only subject, email and literal `tradingEnabled: false`.
+Any existing trading, legacy credential, credential-row, strategy, job or purchase state blocks
+provisioning. Delayed accepted/revoked observations remain reconcilable, while expiry requires the
+matching authoritative expired snapshot. The exact-owner recent-auth helper now carries its
+WorkOS-derived `authenticatedAt` evidence instead of discarding it. No route, UI, Convex function,
+operational script or executor imports the policy.
+
+**Mandatory independent review:** three delegated reviewers checked the installed WorkOS Node
+10.9.0 invitation shape and current WorkOS invitation/reauthentication documentation, authorization
+and replay behavior, malformed/deserialized inputs, tenant-state isolation, integration sequencing,
+all six financial Safety Invariants and the complete diff. Findings fixed before approval included
+incomplete persisted-grant validation; missing application-versus-organization scope; delayed
+accepted/revoked lockout; local-clock-only expiry; discarded auth-time provenance; truthy instead
+of exact-false tenant evidence; incomplete terminal replay coverage; and incomplete app/component/
+Convex/library/script/root unwired scans. Final reviewers reported no remaining P0–P3 findings.
+
+**Verification:** focused invite and recent-auth suites passed **28 tests / 342 assertions**;
+`bun test` passed **337 tests / 0 failures / 1,208 assertions**; root TypeScript passed serially
+after the build, Convex TypeScript and ESLint passed, `bun run build` passed all 23 routes, and
+`git diff --check` passed. No production, Convex-production, exchange, credential, schedule, claim,
+order or other real-money call was made. No sell/withdraw capability, second scheduler, ambiguous
+order retry, falsy money fallback, fee-blind balance check or secret logging was added.
+
+**Release decision:** approved only as local additive policy groundwork. It remains runtime-unwired
+and the feature branch remains undeployed. Runtime adoption is blocked until Phase 3 and must fetch
+vendor/auth evidence server-side and atomically perform grant/invite/user uniqueness, exact-user
+tenant inspection, empty-state validation, provisioning and transition in one Convex mutation with
+concurrent replay coverage.
+
+### 2026-08-09 — Recent-authentication foundation (local, action-unwired)
+
+**Implementation:** added a server-only five-minute recent-auth gate for future tenant-sensitive
+credential, schedule and manual-buy actions, plus a stable owner-only variant for invitation/access
+administration. The latter independently requires exactly one configured owner ID and exact subject
+equality before checking freshness, so broadening ordinary tenant access cannot weaken owner
+operations. Stale/missing/malformed/inconsistent `auth_time` results fail with a no-store RFC 9470
+`401` and a relative local link; AuthKit evaluation failures return no-store `503` without a loop.
+The authenticated, proxy-protected GET `/reauthenticate` accepts only `/dashboard`,
+`/dashboard/settings` or `/dashboard/strategies`, then calls WorkOS with `maxAge: 0`. It is GET-only,
+parses no body and never receives, stores, redirects with or replays an API key, strategy payload,
+amount, Convex mutation or order request. No sensitive route calls either gate yet.
+
+**Mandatory independent review:** three delegated reviewers checked the installed AuthKit 4.3.1 /
+WorkOS Node 10.9.0 behavior, RFC 9470 response, owner/tenant authorization separation, proxy and
+route layering, open-redirect resistance, all six financial Safety Invariants, and the complete
+diff. Review findings were fixed and rechecked: the first draft's injectable dependencies could
+bypass authentication; an invalid `authenticatedAt` paired with `isStale: false` was accepted; the
+external PKCE URL was initially generated inside the stale request; explicit GET-only/action-free
+and actual proxy-matcher regressions were missing; and the generic helper could have been mistaken
+for a permanent owner boundary. Final reviewers reported no remaining P0–P3 findings.
+
+**Verification:** focused review passed up to **23 tests / 168 assertions**; `bun test` passed
+**322 tests / 0 failures / 997 assertions**; root TypeScript passed when run serially after the
+production build (the first parallel run raced the build's `.next` type regeneration); Convex
+TypeScript and ESLint passed; `bun run build` passed all 23 routes; and `git diff --check` passed. No
+sell/withdraw capability, scheduler, order retry, claim/report change, money fallback, fee-blind
+balance check, secret logging or action replay was added.
+
+**Release decision:** approved only as local additive groundwork. The `/reauthenticate` endpoint and
+gates remain undeployed on this feature branch, and the gates remain action-unwired until Phase 3
+and the rolling Phase 4 cutover. WorkOS dashboard-team MFA/recovery, replacement Bitaroo credential
+and the external terms/legal/rate-limit gates remain open.
+
+### 2026-08-09 — Server-only tenant credential boundary (local, unwired)
+
+**Implementation:** added a fresh-per-request authenticated Convex client, a public exact-subject
+credential locator that returns no ciphertext, and a server-only credential resolver. The resolver
+keeps the WorkOS bearer on the `.convex.cloud` query channel and `CRON_SECRET` on the paired
+`.convex.site` server channel; rejects split deployments, insecure/non-root hosted URLs, missing or
+unverified rows, pending/legacy/malformed/tampered/field-swapped ciphertext and foreign user or
+credential IDs; and builds v2 AAD only from the authenticated locator. Both secret-capable modules
+carry Next's `server-only` boundary. No route, UI, cron, executor, schema, schedule, order or
+deployment configuration imports this foundation yet. Code generation uploaded only to the
+development deployment; production Convex and Vercel were not changed.
+
+**Mandatory independent review:** three delegated reviewers checked current WorkOS 4.3.1, Convex
+1.43.0 and Next server-only guidance; tenant isolation and secret-channel separation; every
+financial Safety Invariant; and the complete tracked/untracked diff. Their initial blockers were
+fixed before approval: a Bun mock tuple broke root TypeScript/build; hosted deployment matching
+accepted an insecure actions scheme; server-only markers were missing; and the executor-unwired
+state lacked a regression test. The corrected diff adds HTTPS/root/no-credentials-query-hash-port
+validation, loopback-only local HTTP, explicit server-only markers, malformed and wrong-ID cases,
+and a source guard forbidding any post-claim `/credentials/get` call. Final reviews reported no
+remaining P0–P3 findings.
+
+**Verification:** focused reviewer suites passed (up to **72 tests / 229 assertions**); `bun test`
+passed **309 tests / 0 failures / 866 assertions**; root and Convex TypeScript passed; ESLint passed;
+`bun run build` passed all 22 routes; `bunx convex codegen` passed; and `git diff --check` passed. No
+sell/withdraw capability, scheduler, order retry, money fallback, fee-blind balance check, secret
+logging or browser credential exposure was added.
+
+**Release decision:** approved only as local additive groundwork. It remains undeployed and unwired
+until Phase 3 finishes after the September 1 execution and the rolling Phase 4 cutover reaches the
+server-read deployment. Existing WorkOS MFA/recovery, replacement Bitaroo credential and external
+terms/legal/rate-limit gates remain open.
+
+### 2026-08-09 — Pre-September tenant-read foundation and security operations
+
+**Local implementation (not deployed):** the feature branch adds structurally authenticated,
+read-only Convex tenant queries; a sanitized internal identity inspection query; pure unwired
+amount/slippage/frequency/strategy/schedule policy guards; and a recovery runbook. Manual purchase
+recording now returns 405 and Quick Buy has no interactive controls. A pattern-based ESLint rule
+blocks raw public Convex query, mutation and action builders outside the authenticated wrapper. The
+tenant queries return no credential material and fail closed for unauthenticated, unknown,
+duplicate, cross-tenant and duplicate-schedule states. The rolling three-deployment sequence and
+fresh 6/6/17 browser-bearer inventory are recorded in §8.
+
+**Independent mandatory review:** three delegated reviewers covered WorkOS/token/recovery safety,
+all six financial invariants, tenant isolation and rolling compatibility. Review findings were
+fixed and rechecked: raw-builder alias/nested-import bypasses are blocked; JWT `sub` is distinct
+from the AuthKit SDK user object; schedule ownership and duplicate jobs fail closed; bidirectional
+tenant isolation is tested; `job.lastRun` preserves the existing API contract; Quick Buy is fully
+inert; and the inventory is current. Final reviews reported no remaining P0–P3 finding. No sell or
+withdraw feature, second scheduler, order retry, falsy money fallback, fee-blind balance check or
+secret logging was introduced.
+
+**Verification:** `bun test` **292 passed / 0 failed / 808 assertions**; root and Convex TypeScript
+passed; ESLint passed; `bun run build` passed all 22 routes; generated bindings were regenerated;
+and `git diff --check` passed. The tenant feature branch remains undeployed pending Phase 3 and the
+documented rolling cutover.
+
+**Production security operations:** unused WorkOS MCP access, including production and write
+access, was disabled. The first dashboard-team MFA draft was cancelled before registration after
+its manual-key view became visible to the automation layer; a replacement enrollment was opened
+without inspecting its factor and remains pending human completion. The existing local and Vercel
+encryption keys matched without disclosure. A corrected sensitive Vercel ring using the exact
+stored ciphertext ID `legacy` plus primary `k2` was staged, and both values were stored separately
+in macOS Keychain through Security.framework. Offline checks against the protected production
+backup proved both credential fields decrypt under `legacy`, rotate to `k2`, and decrypt after
+rotation; no credential, ciphertext or plaintext was printed. A fresh read-only schedule snapshot
+still matches all six baseline rows. The separately reviewed environment-activation redeploy rebuilt
+the exact existing production deployment outside the hourly `:17` window and aliased it to
+`btc-stacker.vercel.app`; no feature-branch or Convex code was deployed. Health returned 200,
+unauthenticated cron and a human read returned 401, all five locked write/manual-trade probes
+returned 405, and the post-deploy six-row schedule snapshot remained byte-for-byte unchanged.
+
+**Remaining gates:** complete and enforce WorkOS dashboard-team MFA; confirm WorkOS recovery with
+the vendor; identify, persist and validate the replacement Bitaroo key before revoking the old key;
+decide whether to fund the September buy; and keep Phase 3 adoption held until 2 September. The
+official Bitaroo terms/API recheck still provides no affirmative third-party-key, withdrawal-scope
+or rate-limit contract, so the second-user gates remain open.
 
 ### 2026-08-08 — Production auth configuration and final release review
 
